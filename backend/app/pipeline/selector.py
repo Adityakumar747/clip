@@ -139,9 +139,9 @@ def select_clips_with_groq(
     min_len: int = 15,
     max_len: int = 60,
     min_score_threshold: float = 6.0,
-    model_name: str = "llama-3.3-70b-versatile"
+    model_name: str = "qwen/qwen3.8-27b"
 ) -> list:
-    """Uses Groq API (e.g. Llama 3.3 70B) to analyze transcript and select high-hook viral clips."""
+    """Uses Groq API (e.g. Qwen / Llama) to analyze transcript and select high-hook viral clips."""
     if not settings.GROQ_API_KEY:
         raise ValueError("GROQ_API_KEY is not configured.")
 
@@ -157,13 +157,11 @@ def select_clips_with_groq(
     models_to_try = [
         model_name,
         "qwen/qwen3.8-27b",
-        "qwen/qwen3.6-27b",
-        "llama-3.3-70b-versatile",
         "llama-3.1-8b-instant",
+        "llama3-70b-8192",
+        "llama3-8b-8192",
+        "qwen/qwen3.6-27b",
         "groq/compound",
-        "groq/compound-mini",
-        "openai/gpt-oss-120b",
-        "openai/gpt-oss-20b",
     ]
     unique_models = [m for m in dict.fromkeys(models_to_try) if m]
 
@@ -227,7 +225,7 @@ def select_clips_with_ai(
             try:
                 return select_clips_with_groq(
                     transcript_data, requested_count, min_len, max_len, min_score_threshold,
-                    model_name=model_name or "llama-3.3-70b-versatile"
+                    model_name=model_name or "qwen/qwen3.8-27b"
                 )
             except Exception as e:
                 logger.error(f"Groq selection failed: {e}. Falling back to Gemini...")
