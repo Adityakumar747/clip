@@ -1,0 +1,26 @@
+# Python
+backend/venv/
+backend/storage/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/.env
+*.pyc
+*.pyo
+*.pyd
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/.env.local
+frontend/.env.development.local
+frontend/.env.test.local
+frontend/.env.production.local
+frontend/tsconfig.tsbuildinfo
+
+# Media and Temp
+*.mp4
+*.zip
+*.ass
+.DS_Store
+Thumbs.db
+*.log
