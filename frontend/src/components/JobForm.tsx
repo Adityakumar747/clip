@@ -1,8 +1,8 @@
 'use client';
 
 import React from 'react';
-import { SUBTITLE_STYLES, COLOR_FILTERS, JobParams, API_BASE_URL } from '@/lib/constants';
-import { Sparkles, Sliders, Play, Video, Wand2, ShieldAlert, Cpu, UploadCloud, FileVideo, CheckCircle2, Loader2 } from 'lucide-react';
+import { SUBTITLE_STYLES, COLOR_FILTERS, VIDEO_QUALITIES, JobParams, API_BASE_URL } from '@/lib/constants';
+import { Sparkles, Sliders, Play, Video, Wand2, ShieldAlert, Cpu, UploadCloud, FileVideo, CheckCircle2, Loader2, Gauge } from 'lucide-react';
 
 interface Props {
   onSubmit: (params: JobParams) => void;
@@ -20,6 +20,7 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
   const [minLen, setMinLen] = React.useState(15);
   const [maxLen, setMaxLen] = React.useState(60);
   const [aiProvider, setAiProvider] = React.useState('groq');
+  const [videoQuality, setVideoQuality] = React.useState('1080p');
   const [subtitleStyle, setSubtitleStyle] = React.useState('bold_karaoke_yellow');
   const [colorFilter, setColorFilter] = React.useState('none');
   const [autoReframe, setAutoReframe] = React.useState(true);
@@ -65,6 +66,7 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
       min_len: minLen,
       max_len: maxLen,
       ai_provider: aiProvider,
+      video_quality: videoQuality,
       subtitle_style: subtitleStyle,
       color_filter: colorFilter,
       auto_reframe: autoReframe,
@@ -256,6 +258,52 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
               Dynamically routes to available keys with seamless cross-fallback.
             </p>
           </button>
+        </div>
+      </div>
+
+      {/* Video Quality & Download Resolution */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <label className="text-sm font-bold text-zinc-200 flex items-center gap-2">
+            <Gauge className="w-4 h-4 text-pink-400" />
+            Video Download Quality & Resolution
+          </label>
+          <span className="text-xs text-zinc-500 font-mono">100% Free • yt-dlp & FFmpeg UHD</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {VIDEO_QUALITIES.map((q) => {
+            const isSelected = videoQuality === q.id;
+            return (
+              <button
+                type="button"
+                key={q.id}
+                onClick={() => setVideoQuality(q.id)}
+                className={`p-4 rounded-xl border text-left transition-all relative ${
+                  isSelected
+                    ? 'border-purple-500 bg-purple-950/20 ring-2 ring-purple-500/40 shadow-lg shadow-purple-500/10'
+                    : 'border-zinc-800 bg-zinc-900/50 hover:bg-zinc-900 hover:border-zinc-700'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="font-bold text-sm text-zinc-100 flex items-center gap-1.5">
+                    {q.emoji} {q.name}
+                  </span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                      q.id === '4k'
+                        ? 'bg-pink-500/20 text-pink-300 border border-pink-500/40'
+                        : q.id === '1080p'
+                        ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+                        : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
+                    }`}
+                  >
+                    {q.badge}
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-400 leading-relaxed">{q.desc}</p>
+              </button>
+            );
+          })}
         </div>
       </div>
 

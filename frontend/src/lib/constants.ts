@@ -10,6 +10,36 @@ export interface MusicPreset {
 export const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 export type PlaybackSpeed = typeof PLAYBACK_SPEEDS[number];
 
+export const VIDEO_QUALITIES = [
+  {
+    id: '1080p',
+    name: '1080p Full HD',
+    desc: 'Crisp 1080x1920 vertical Reels. Balanced speed & quality.',
+    badge: 'Recommended',
+    emoji: '🌟',
+  },
+  {
+    id: '4k',
+    name: '4K Ultra HD',
+    desc: 'Max source resolution up to 4K (2160x3840). Ultra-sharp detail.',
+    badge: 'Ultra Quality',
+    emoji: '💎',
+  },
+  {
+    id: '720p',
+    name: '720p Fast HD',
+    desc: 'Fastest download & render time. Ideal for quick batches.',
+    badge: 'Fast',
+    emoji: '⚡',
+  },
+  {
+    id: 'best',
+    name: 'Best Available',
+    desc: 'Original source video bitrate & framerate without limits.',
+    badge: 'Max Bitrate',
+    emoji: '🚀',
+  },
+] as const;
 
 export interface JobParams {
   url: string;
@@ -21,6 +51,8 @@ export interface JobParams {
   auto_reframe: boolean;
   language: string;
   ai_provider?: string;
+  video_quality?: string;
+  speed?: number;
 }
 
 export interface ClipMeta {
@@ -36,6 +68,8 @@ export interface ClipMeta {
   duration: number;
   start?: number;
   end?: number;
+  speed?: number;
+  video_quality?: string;
   is_master_reel?: boolean;
   subtitle_style?: string;
   color_filter?: string;

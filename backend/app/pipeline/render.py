@@ -19,17 +19,24 @@ def render_clip(
     music_preset: str = "none",
     music_volume: float = 0.15,
     custom_music_path: str = None,
+    speed: float = 1.0,
+    video_quality: str = "1080p",
 ) -> str:
     """
     Renders clip using ffmpeg:
     1. Cuts source video between start_time and end_time.
     2. Crops to 9:16 vertical ratio using crop parameters.
-    3. Applies color filter preset.
-    4. Burns in ASS captions.
-    5. Optionally mixes background music.
-    6. Outputs high-quality 1080x1920 MP4 atomically to avoid locked-file corruption.
+    3. Scales to target vertical resolution (4K: 2160x3840, 1080p: 1080x1920, 720p: 720x1280).
+    4. Applies color filter preset.
+    5. Burns in ASS captions (pre-timed to match speed).
+    6. Applies video & audio speed filter (setpts & atempo) if speed != 1.0.
+    7. Optionally mixes background music matched to new duration.
+    8. Outputs high-quality MP4 atomically to avoid locked-file corruption.
     """
-    duration = round(end_time - start_time, 2)
+    raw_duration = round(end_time - start_time, 2)
+    speed_val = max(0.25, min(4.0, float(speed or 1.0)))
+    effective_duration = round(raw_duration / speed_val, 2)
+    
     os.makedirs(os.path.dirname(output_mp4_path), exist_ok=True)
     temp_render_path = output_mp4_path + f".tmp_{uuid.uuid4().hex[:6]}.mp4"
 
@@ -39,9 +46,18 @@ def render_clip(
     crop_x = reframe_info.get("crop_x", 0)
     crop_y = reframe_info.get("crop_y", 0)
 
+    # Resolution target
+    q_clean = str(video_quality or "1080p").lower().strip()
+    if q_clean in ("4k", "2160p", "uhd"):
+        scale_w, scale_h = 2160, 3840
+    elif q_clean in ("720p", "hd"):
+        scale_w, scale_h = 720, 1280
+    else:
+        scale_w, scale_h = 1080, 1920
+
     filter_chains = [
         f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y}",
-        "scale=1080:1920"
+        f"scale={scale_w}:{scale_h}"
     ]
 
     # Color filter chain (if set)
@@ -56,14 +72,32 @@ def render_clip(
     else:
         logger.warning(f"Subtitle file not found at {ass_subtitle_path}, rendering without burned subtitles.")
 
+    # Video speed filter (setpts)
+    if abs(speed_val - 1.0) > 0.01:
+        filter_chains.append(f"setpts={round(1.0 / speed_val, 6)}*PTS")
+
     vf_arg = ",".join(filter_chains)
 
     cmd = [
         "ffmpeg", "-y",
         "-ss", str(start_time),
-        "-t", str(duration),
+        "-t", str(raw_duration),
         "-i", source_video_path,
         "-vf", vf_arg,
+    ]
+
+    # Audio speed filter (atempo)
+    if abs(speed_val - 1.0) > 0.01:
+        # Chained atempo filter in case speed is outside 0.5 - 2.0 range
+        if speed_val > 2.0:
+            af_expr = f"atempo=2.0,atempo={round(speed_val / 2.0, 4)}"
+        elif speed_val < 0.5:
+            af_expr = f"atempo=0.5,atempo={round(speed_val / 0.5, 4)}"
+        else:
+            af_expr = f"atempo={speed_val}"
+        cmd.extend(["-af", af_expr])
+
+    cmd.extend([
         "-c:v", "libx264",
         "-pix_fmt", "yuv420p",
         "-movflags", "+faststart",
@@ -72,9 +106,9 @@ def render_clip(
         "-c:a", "aac",
         "-b:a", "128k",
         temp_render_path
-    ]
+    ])
 
-    logger.info(f"Running ffmpeg render command for {temp_render_path}")
+    logger.info(f"Running ffmpeg render command (speed={speed_val}x, quality={scale_w}x{scale_h}) for {temp_render_path}")
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     if result.returncode != 0:
@@ -95,7 +129,7 @@ def render_clip(
             music_track_path = output_mp4_path.replace(".mp4", f"_music_{uuid.uuid4().hex[:4]}.aac")
             track = generate_music_track(
                 preset_id=music_preset,
-                duration=duration,
+                duration=effective_duration,
                 output_path=music_track_path,
                 volume=music_volume,
                 custom_music_path=custom_music_path,

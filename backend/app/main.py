@@ -44,6 +44,8 @@ class JobCreateRequest(BaseModel):
     color_filter: str = "none"
     auto_reframe: bool = True
     language: str = "auto"
+    video_quality: str = Field(default="1080p", description="4k, 1080p, 720p, or best")
+    speed: float = Field(default=1.0, ge=0.5, le=2.0, description="Video playback/render speed")
     music_preset: str = Field(default="none", description="Background music preset ID")
     music_volume: float = Field(default=0.15, ge=0.0, le=0.5)
 
@@ -54,6 +56,7 @@ class ReRenderRequest(BaseModel):
     music_preset: Optional[str] = None
     music_volume: Optional[float] = Field(default=None, ge=0.0, le=0.5)
     custom_music_path: Optional[str] = None
+    speed: Optional[float] = Field(default=None, ge=0.5, le=2.0)
 
 
 @app.get("/")
@@ -242,7 +245,7 @@ def download_all_clips(job_id: str):
 @app.post("/api/clips/{job_id}/{clip_index}/re-render")
 def re_render_single_clip(job_id: str, clip_index: int, payload: ReRenderRequest):
     """
-    Re-renders a single clip with new subtitle style, color filter, and/or music settings.
+    Re-renders a single clip with new subtitle style, color filter, music, and/or speed settings.
     Returns updated clip metadata. Runs synchronously (fast, ~5-15s).
     """
     try:
@@ -254,6 +257,7 @@ def re_render_single_clip(job_id: str, clip_index: int, payload: ReRenderRequest
             music_preset=payload.music_preset,
             music_volume=payload.music_volume,
             custom_music_path=payload.custom_music_path,
+            speed=payload.speed,
         )
         # Strip private keys
         public_clip = {k: v for k, v in updated_clip.items() if not k.startswith("_")}
@@ -267,7 +271,7 @@ def re_render_single_clip(job_id: str, clip_index: int, payload: ReRenderRequest
 @app.post("/api/jobs/{job_id}/re-render-all")
 def re_render_all(job_id: str, payload: ReRenderRequest, background_tasks: BackgroundTasks):
     """
-    Batch re-renders ALL clips in a job with the same new style settings.
+    Batch re-renders ALL clips in a job with the same new style/speed settings.
     Runs in background. Poll /api/jobs/{job_id} status for updates.
     """
     job = get_job(job_id)
@@ -285,6 +289,7 @@ def re_render_all(job_id: str, payload: ReRenderRequest, background_tasks: Backg
                 music_preset=payload.music_preset,
                 music_volume=payload.music_volume,
                 custom_music_path=payload.custom_music_path,
+                speed=payload.speed,
             )
         except Exception as e:
             logger_local = __import__("logging").getLogger(__name__)

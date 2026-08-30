@@ -22,6 +22,7 @@ import {
   Zap,
   Activity,
   Film,
+  Gauge,
 } from 'lucide-react';
 
 import {
@@ -70,7 +71,7 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
       onClick={copy}
       className="flex items-center gap-1 text-xs text-zinc-400 hover:text-white transition-colors px-2 py-1 rounded-lg hover:bg-zinc-700"
     >
-      {copied ? <Check className="w-3 h-3 text-green-400" /> : <Copy className="w-3 h-3" />}
+      {copied ? <Check className="w-3 hand-3 text-green-400" /> : <Copy className="w-3 h-3" />}
       {label || (copied ? 'Copied!' : 'Copy')}
     </button>
   );
@@ -101,6 +102,9 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
     clips[0]?.music_preset || 'none'
   );
   const [pendingVolume, setPendingVolume] = useState<number>(0.15);
+  const [pendingSpeed, setPendingSpeed] = useState<PlaybackSpeed>(
+    (clips[0]?.speed as PlaybackSpeed) || 1
+  );
   const [customMusicPath, setCustomMusicPath] = useState<string | null>(null);
 
   // Presets & upload
@@ -160,6 +164,10 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
       setPendingSubtitle(activeClip.subtitle_style || 'bold_karaoke_yellow');
       setPendingFilter(activeClip.color_filter || 'none');
       setPendingMusicPreset(activeClip.music_preset || 'none');
+      if (activeClip.speed) {
+        setPendingSpeed(activeClip.speed as PlaybackSpeed);
+        setSpeed(activeClip.speed as PlaybackSpeed);
+      }
     }
   }, [safeIndex, activeClip?.clip_id, activeClip?.updated_at]);
 
@@ -198,6 +206,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
       music_preset: pendingMusicPreset,
       music_volume: pendingVolume,
       custom_music_path: customMusicPath ?? undefined,
+      speed: pendingSpeed,
     };
 
     try {
@@ -216,6 +225,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
       setTimeout(() => {
         if (videoRef.current) {
           videoRef.current.load();
+          videoRef.current.playbackRate = pendingSpeed;
           videoRef.current.play().catch(() => {});
           setPlaying(true);
         }
@@ -225,7 +235,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
     } finally {
       setReRendering(false);
     }
-  }, [activeClip, safeIndex, jobData.job_id, pendingSubtitle, pendingFilter, pendingMusicPreset, pendingVolume, customMusicPath]);
+  }, [activeClip, safeIndex, jobData.job_id, pendingSubtitle, pendingFilter, pendingMusicPreset, pendingVolume, customMusicPath, pendingSpeed]);
 
   // ── Apply style to ALL clips ───────────────────────────────────────────
   const handleApplyAll = async () => {
@@ -239,6 +249,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
       music_preset: pendingMusicPreset,
       music_volume: pendingVolume,
       custom_music_path: customMusicPath ?? undefined,
+      speed: pendingSpeed,
     };
 
     try {
@@ -549,6 +560,11 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
               <span className="text-xs bg-zinc-800 text-zinc-300 border border-zinc-700 px-3 py-1.5 rounded-full">
                 Clip #{activeClip.clip_index ?? (safeIndex + 1)}
               </span>
+              {activeClip.speed && activeClip.speed !== 1 && (
+                <span className="text-xs bg-pink-950/50 text-pink-300 border border-pink-800/60 px-3 py-1.5 rounded-full font-semibold flex items-center gap-1">
+                  <Gauge className="w-3 h-3" /> {activeClip.speed}× speed
+                </span>
+              )}
             </div>
 
             {/* Description + hashtags */}
@@ -789,6 +805,41 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
                 />
               </div>
             )}
+          </div>
+
+          {/* ── Video Playback & Render Speed ── */}
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wide flex items-center gap-2">
+                <Gauge className="w-3.5 h-3.5 text-pink-400" /> Video Render Speed
+              </p>
+              <span className="text-xs font-mono font-bold text-pink-400">{pendingSpeed}×</span>
+            </div>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+              {PLAYBACK_SPEEDS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => {
+                    setPendingSpeed(s);
+                    setSpeed(s);
+                    if (videoRef.current) {
+                      videoRef.current.playbackRate = s;
+                    }
+                  }}
+                  className={`py-2 px-1 rounded-xl text-xs font-bold transition-all border text-center ${
+                    pendingSpeed === s
+                      ? 'border-pink-500 bg-pink-500/20 text-pink-300 ring-1 ring-pink-500/50'
+                      : 'border-zinc-700 hover:border-zinc-600 bg-zinc-800/50 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {s}×
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-zinc-500 leading-tight">
+              Selected speed will be encoded directly into your downloaded MP4 file.
+            </p>
           </div>
 
           {/* ── Action Buttons ── */}

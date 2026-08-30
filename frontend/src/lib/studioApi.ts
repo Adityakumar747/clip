@@ -8,6 +8,7 @@ export interface ReRenderPayload {
   music_preset?: string;
   music_volume?: number;
   custom_music_path?: string;
+  speed?: number;
 }
 
 export interface ReRenderResult {

@@ -21,10 +21,11 @@ def _find_cookie_file() -> str | None:
             return path
     return None
 
-def download_video(url: str, output_dir: str, job_id: str, cancel_check: callable = None) -> dict:
+def download_video(url: str, output_dir: str, job_id: str, cancel_check: callable = None, quality: str = "1080p") -> dict:
     """
     Downloads source video using yt-dlp to output_dir/source.mp4 or copies local video.
-    Supports cookie files, multiple extractor clients, and live cancellation hooks.
+    Supports cookie files, custom resolution/quality selection (4K, 1080p, 720p, best),
+    multiple extractor clients, and live cancellation hooks.
     Returns metadata dict (title, duration, path).
     """
     if cancel_check and cancel_check():
@@ -60,8 +61,19 @@ def download_video(url: str, output_dir: str, job_id: str, cancel_check: callabl
             "id": job_id
         }
 
+    # Format selector based on user chosen quality
+    q_clean = (quality or "1080p").lower().strip()
+    if q_clean in ("4k", "2160p", "uhd"):
+        format_selector = 'bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=2160]+bestaudio/best[height<=2160]/best'
+    elif q_clean in ("720p", "hd"):
+        format_selector = 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best'
+    elif q_clean in ("best", "max", "source"):
+        format_selector = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best'
+    else:  # Default 1080p (Full HD)
+        format_selector = 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best'
+
     ydl_opts = {
-        'format': 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best',
+        'format': format_selector,
         'outtmpl': output_template,
         'quiet': True,
         'no_warnings': True,

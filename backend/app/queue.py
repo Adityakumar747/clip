@@ -199,7 +199,13 @@ def process_job_pipeline(job_id: str):
                 job["checkpoint_stage"] = "downloading"
                 job["progress"] = "Downloading source video with yt-dlp..."
                 _save_job_to_disk(job)
-                dl_info = download_video(params["url"], output_dir, job_id, cancel_check=_check_cancelled)
+                dl_info = download_video(
+                    params["url"],
+                    output_dir,
+                    job_id,
+                    cancel_check=_check_cancelled,
+                    quality=params.get("video_quality", "1080p"),
+                )
                 _check_cancelled()
                 source_path = dl_info["filepath"]
                 job["_source_path"] = source_path
@@ -304,6 +310,8 @@ def process_job_pipeline(job_id: str):
         job["status"] = "rendering"
         job["checkpoint_stage"] = "rendering"
         finished_clips = list(job.get("clips", []))
+        job_speed = float(params.get("speed", 1.0))
+        job_quality = params.get("video_quality", "1080p")
 
         # Index existing clips by index
         existing_clips_by_idx = {c.get("clip_index"): c for c in finished_clips if c.get("clip_index")}
@@ -333,7 +341,7 @@ def process_job_pipeline(job_id: str):
 
             _check_cancelled()
 
-            # Subtitle generation
+            # Subtitle generation (with speed compensation)
             ass_path = os.path.join(clip_dir, "subtitles.ass")
             generate_ass_subtitles(
                 transcript["segments"],
@@ -341,12 +349,13 @@ def process_job_pipeline(job_id: str):
                 candidate["end"],
                 ass_path,
                 style_key=params.get("subtitle_style", "bold_karaoke_yellow"),
-                hook_text=candidate.get("hook_text", "")
+                hook_text=candidate.get("hook_text", ""),
+                video_speed=job_speed,
             )
 
             _check_cancelled()
 
-            # Render final MP4 (with optional music)
+            # Render final MP4 (with optional music, speed, and resolution quality)
             render_clip(
                 source_path,
                 candidate["start"],
@@ -358,6 +367,8 @@ def process_job_pipeline(job_id: str):
                 music_preset=params.get("music_preset", "none"),
                 music_volume=float(params.get("music_volume", 0.15)),
                 custom_music_path=params.get("custom_music_path"),
+                speed=job_speed,
+                video_quality=job_quality,
             )
 
             clip_meta = {
@@ -370,9 +381,11 @@ def process_job_pipeline(job_id: str):
                 "hook_text": candidate.get("hook_text", ""),
                 "score": candidate.get("score", 8),
                 "reason": candidate.get("reason", ""),
-                "duration": round(candidate["end"] - candidate["start"], 1),
+                "duration": round((candidate["end"] - candidate["start"]) / job_speed, 1),
                 "start": candidate["start"],
                 "end": candidate["end"],
+                "speed": job_speed,
+                "video_quality": job_quality,
                 "is_master_reel": candidate.get("is_master_reel", False),
                 "subtitle_style": params.get("subtitle_style", "bold_karaoke_yellow"),
                 "color_filter": params.get("color_filter", "none"),
@@ -481,9 +494,10 @@ def re_render_clip(
     music_preset: Optional[str] = None,
     music_volume: Optional[float] = None,
     custom_music_path: Optional[str] = None,
+    speed: Optional[float] = None,
 ) -> dict:
     """
-    Re-renders a single clip with new subtitle/filter/music settings.
+    Re-renders a single clip with new subtitle/filter/music/speed settings.
     Returns the updated clip metadata dict.
     """
     job = get_job(job_id)
@@ -534,11 +548,13 @@ def re_render_clip(
     new_filter = color_filter or clip.get("color_filter", "none")
     new_music = music_preset if music_preset is not None else clip.get("music_preset", "none")
     new_volume = music_volume if music_volume is not None else 0.15
+    new_speed = float(speed) if speed is not None else float(clip.get("speed", 1.0))
+    video_quality = clip.get("video_quality") or job.get("params", {}).get("video_quality", "1080p")
 
     reframe_data = clip.get("_reframe_data") or get_center_crop(source_path)
 
-    # Re-generate subtitle file
-    ass_path = os.path.join(clip_dir, f"subtitles_{new_subtitle}.ass")
+    # Re-generate subtitle file (with speed timing scaling)
+    ass_path = os.path.join(clip_dir, f"subtitles_{new_subtitle}_{int(new_speed*100)}.ass")
     if transcript and "segments" in transcript:
         generate_ass_subtitles(
             transcript["segments"],
@@ -546,7 +562,8 @@ def re_render_clip(
             clip["end"],
             ass_path,
             style_key=new_subtitle,
-            hook_text=clip.get("hook_text", "")
+            hook_text=clip.get("hook_text", ""),
+            video_speed=new_speed,
         )
     else:
         ass_path = os.path.join(clip_dir, "subtitles.ass")
@@ -564,12 +581,17 @@ def re_render_clip(
         music_preset=new_music,
         music_volume=new_volume,
         custom_music_path=custom_music_path,
+        speed=new_speed,
+        video_quality=video_quality,
     )
 
     # Update stored metadata with fresh timestamp token to bust browser media cache
     clip["subtitle_style"] = new_subtitle
     clip["color_filter"] = new_filter
     clip["music_preset"] = new_music
+    clip["speed"] = new_speed
+    clip["video_quality"] = video_quality
+    clip["duration"] = round((clip["end"] - clip["start"]) / new_speed, 1)
     clip["updated_at"] = int(time.time() * 1000)
     _save_job_to_disk(job)
 
@@ -583,6 +605,7 @@ def re_render_all_clips(
     music_preset: Optional[str] = None,
     music_volume: Optional[float] = None,
     custom_music_path: Optional[str] = None,
+    speed: Optional[float] = None,
 ) -> dict:
     """
     Batch re-renders all clips in a job with the same new settings.
@@ -610,6 +633,7 @@ def re_render_all_clips(
                 music_preset=music_preset,
                 music_volume=music_volume,
                 custom_music_path=custom_music_path,
+                speed=speed,
             )
 
         # Rebuild ZIP with updated clips
