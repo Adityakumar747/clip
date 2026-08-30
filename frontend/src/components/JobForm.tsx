@@ -1,8 +1,8 @@
 'use client';
 
 import React from 'react';
-import { SUBTITLE_STYLES, COLOR_FILTERS, JobParams } from '@/lib/constants';
-import { Sparkles, Sliders, Play, Video, Wand2, ShieldAlert, Cpu } from 'lucide-react';
+import { SUBTITLE_STYLES, COLOR_FILTERS, JobParams, API_BASE_URL } from '@/lib/constants';
+import { Sparkles, Sliders, Play, Video, Wand2, ShieldAlert, Cpu, UploadCloud, FileVideo, CheckCircle2, Loader2 } from 'lucide-react';
 
 interface Props {
   onSubmit: (params: JobParams) => void;
@@ -11,6 +11,11 @@ interface Props {
 
 export default function JobForm({ onSubmit, isLoading }: Props) {
   const [url, setUrl] = React.useState('');
+  const [isUploading, setIsUploading] = React.useState(false);
+  const [uploadedFileName, setUploadedFileName] = React.useState<string | null>(null);
+  const [uploadError, setUploadError] = React.useState<string | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
   const [clipCount, setClipCount] = React.useState(10);
   const [minLen, setMinLen] = React.useState(15);
   const [maxLen, setMaxLen] = React.useState(60);
@@ -18,6 +23,38 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
   const [subtitleStyle, setSubtitleStyle] = React.useState('bold_karaoke_yellow');
   const [colorFilter, setColorFilter] = React.useState('none');
   const [autoReframe, setAutoReframe] = React.useState(true);
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsUploading(true);
+    setUploadError(null);
+    setUploadedFileName(file.name);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+
+      const res = await fetch(`${API_BASE_URL}/api/upload-video`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || 'Failed to upload video');
+      }
+
+      const data = await res.json();
+      setUrl(data.video_path);
+    } catch (err: any) {
+      setUploadError(err.message || 'Video upload failed');
+      setUploadedFileName(null);
+    } finally {
+      setIsUploading(false);
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,28 +74,52 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-8 max-w-4xl mx-auto">
-      {/* URL Input Box */}
+      {/* URL / File Input Box */}
       <div className="relative group">
         <div className="absolute -inset-1 bg-gradient-to-r from-purple-600 via-pink-600 to-amber-500 rounded-2xl blur-md opacity-40 group-hover:opacity-75 transition duration-500"></div>
         <div className="relative bg-zinc-900 border border-zinc-800 rounded-2xl p-4 sm:p-6 shadow-2xl space-y-4">
-          <label className="block text-sm font-semibold text-zinc-300 uppercase tracking-wider">
-            Source Video URL
-          </label>
+          <div className="flex items-center justify-between">
+            <label className="block text-sm font-semibold text-zinc-300 uppercase tracking-wider">
+              Source Video (YouTube URL or Local File)
+            </label>
+            <div>
+              <input
+                type="file"
+                ref={fileInputRef}
+                onChange={handleFileUpload}
+                accept="video/mp4,video/x-m4v,video/mkv,video/quicktime,video/webm"
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isUploading}
+                className="flex items-center gap-1.5 text-xs font-semibold text-purple-300 hover:text-purple-200 bg-purple-950/60 hover:bg-purple-900/80 border border-purple-800/60 px-3 py-1.5 rounded-lg transition"
+              >
+                {isUploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
+                {isUploading ? 'Uploading Video...' : 'Upload Video File'}
+              </button>
+            </div>
+          </div>
+
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="relative flex-1">
               <Video className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500 w-5 h-5" />
               <input
-                type="url"
+                type="text"
                 required
-                placeholder="Paste YouTube video link (e.g. https://www.youtube.com/watch?v=...)"
+                placeholder="Paste YouTube link (https://...) or upload video file"
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  setUploadedFileName(null);
+                }}
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl pl-12 pr-4 py-3.5 text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-purple-500 transition"
               />
             </div>
             <button
               type="submit"
-              disabled={isLoading || !url.trim()}
+              disabled={isLoading || isUploading || !url.trim()}
               className="bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-bold px-8 py-3.5 rounded-xl shadow-lg hover:shadow-purple-500/25 transition duration-200 disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap"
             >
               {isLoading ? (
@@ -72,19 +133,38 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
             </button>
           </div>
 
+          {uploadedFileName && (
+            <div className="flex items-center gap-2 text-xs text-emerald-400 bg-emerald-950/40 border border-emerald-800/40 px-3 py-2 rounded-xl">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Loaded uploaded file: <strong>{uploadedFileName}</strong></span>
+            </div>
+          )}
+
+          {uploadError && (
+            <div className="text-xs text-red-400 bg-red-950/40 border border-red-800/40 px-3 py-2 rounded-xl">
+              {uploadError}
+            </div>
+          )}
+
           {/* Quick Demo Video Presets */}
           <div className="flex items-center gap-2 pt-1 text-xs text-zinc-400">
             <span className="font-medium text-zinc-500">Quick Samples:</span>
             <button
               type="button"
-              onClick={() => setUrl('https://www.youtube.com/watch?v=UF8uR6Z6KLc')}
+              onClick={() => {
+                setUrl('https://www.youtube.com/watch?v=UF8uR6Z6KLc');
+                setUploadedFileName(null);
+              }}
               className="px-2.5 py-1 rounded-lg bg-zinc-800/80 hover:bg-purple-900/50 hover:text-purple-300 border border-zinc-700/50 transition text-zinc-300"
             >
               🎬 Short Tech Demo (15s)
             </button>
             <button
               type="button"
-              onClick={() => setUrl('https://www.youtube.com/watch?v=L_LUpnjgPso')}
+              onClick={() => {
+                setUrl('https://www.youtube.com/watch?v=L_LUpnjgPso');
+                setUploadedFileName(null);
+              }}
               className="px-2.5 py-1 rounded-lg bg-zinc-800/80 hover:bg-pink-900/50 hover:text-pink-300 border border-zinc-700/50 transition text-zinc-300"
             >
               🎙️ Steve Jobs Speech
@@ -186,21 +266,52 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
           <div className="flex justify-between items-center">
             <label className="text-sm font-medium text-zinc-300 flex items-center gap-2">
               <Sliders className="w-4 h-4 text-purple-400" />
-              Maximum Clips Ceiling
+              Clip Count Target
             </label>
-            <span className="bg-purple-900/60 text-purple-300 font-bold px-3 py-1 rounded-full text-xs border border-purple-700/50">
-              Up to {clipCount} clips
-            </span>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={1}
+                max={80}
+                value={clipCount}
+                onChange={(e) => {
+                  const val = Math.min(80, Math.max(1, Number(e.target.value) || 1));
+                  setClipCount(val);
+                }}
+                className="w-16 bg-zinc-950 border border-purple-700/60 rounded-lg px-2 py-0.5 text-center text-sm font-bold text-purple-300 focus:outline-none focus:ring-1 focus:ring-purple-500"
+              />
+              <span className="text-xs text-zinc-400 font-medium">clips</span>
+            </div>
           </div>
           <input
             type="range"
-            min={3}
-            max={20}
+            min={1}
+            max={80}
             value={clipCount}
             onChange={(e) => setClipCount(Number(e.target.value))}
             className="w-full accent-purple-500 bg-zinc-800 rounded-lg cursor-pointer h-2"
           />
-          <p className="text-xs text-zinc-500">Range: 3 to 20 clips</p>
+          {/* Quick preset buttons */}
+          <div className="flex items-center justify-between gap-1 pt-1">
+            <span className="text-[11px] text-zinc-500">Quick Picks:</span>
+            <div className="flex items-center gap-1.5">
+              {[5, 10, 20, 40, 60, 80].map((num) => (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => setClipCount(num)}
+                  className={`text-[11px] px-2 py-0.5 rounded-md border transition-all ${
+                    clipCount === num
+                      ? 'bg-purple-600 text-white border-purple-500 font-bold'
+                      : 'bg-zinc-800/80 text-zinc-400 border-zinc-700/60 hover:text-zinc-200 hover:bg-zinc-700'
+                  }`}
+                >
+                  {num}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="text-xs text-zinc-500">Generate anywhere from 1 to 80 viral clips in one go</p>
         </div>
 
         {/* Clip Duration Range */}

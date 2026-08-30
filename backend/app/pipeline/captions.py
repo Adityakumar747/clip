@@ -76,12 +76,15 @@ def generate_ass_subtitles(
     clip_end: float,
     output_path: str,
     style_key: str = "bold_karaoke_yellow",
-    hook_text: str = ""
+    hook_text: str = "",
+    video_speed: float = 1.0
 ) -> str:
     """
     Generates an Advanced SubStation Alpha (.ass) subtitle file.
     Includes word-by-word karaoke style highlighting and opening hook text overlay.
+    Supports video_speed scaling (e.g. 1.25x, 1.5x, 2.0x) so subtitles stay synchronized.
     """
+    speed = max(0.25, min(4.0, float(video_speed or 1.0)))
     preset = STYLE_PRESETS.get(style_key, STYLE_PRESETS["bold_karaoke_yellow"])
     border_style = preset.get("border_style", 1)
     outline = preset.get("outline", 4)
@@ -104,11 +107,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     events = []
 
-    # Optional opening Hook overlay for first 2.5 seconds
+    # Optional opening Hook overlay for first 2.5 seconds (scaled by speed)
     if hook_text:
-        hook_end = min(2.5, clip_end - clip_start)
+        hook_raw_dur = min(2.5, clip_end - clip_start)
+        hook_scaled_end = hook_raw_dur / speed
         t_start = format_ass_time(0.0)
-        t_end = format_ass_time(hook_end)
+        t_end = format_ass_time(hook_scaled_end)
         events.append(f"Dialogue: 1,{t_start},{t_end},HookStyle,,0,0,0,,🔥 {hook_text.upper()}")
 
     # Extract word timestamps within clip range
@@ -116,11 +120,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         words = seg.get("words", [])
         if not words:
             # Fallback line segment
-            seg_s = seg["start"] - clip_start
-            seg_e = seg["end"] - clip_start
-            if seg_e > 0 and seg_s < (clip_end - clip_start):
+            seg_s = (seg["start"] - clip_start) / speed
+            seg_e = (seg["end"] - clip_start) / speed
+            clip_dur_scaled = (clip_end - clip_start) / speed
+            if seg_e > 0 and seg_s < clip_dur_scaled:
                 t_s = format_ass_time(max(0.0, seg_s))
-                t_e = format_ass_time(min(clip_end - clip_start, seg_e))
+                t_e = format_ass_time(min(clip_dur_scaled, seg_e))
                 events.append(f"Dialogue: 0,{t_s},{t_e},Default,,0,0,0,,{seg['text']}")
         else:
             # Word level karaoke breakdown
@@ -132,19 +137,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             chunk_size = 4 if style_key != "big_center_word" else 1
             for i in range(0, len(clip_words), chunk_size):
                 chunk = clip_words[i:i + chunk_size]
-                c_start = chunk[0]["start"] - clip_start
-                c_end = chunk[-1]["end"] - clip_start
+                c_start = (chunk[0]["start"] - clip_start) / speed
+                c_end = (chunk[-1]["end"] - clip_start) / speed
                 
                 if c_start < 0: c_start = 0.0
-                if c_end <= c_start: c_end = c_start + 0.5
+                if c_end <= c_start: c_end = c_start + (0.5 / speed)
 
                 t_s = format_ass_time(c_start)
                 t_e = format_ass_time(c_end)
 
-                # Format karaoke highlight text using ASS \k tags (duration in centiseconds)
+                # Format karaoke highlight text using ASS \k tags (duration in centiseconds, scaled)
                 k_text = ""
                 for w in chunk:
-                    dur_cs = int(round((w["end"] - w["start"]) * 100))
+                    dur_seconds = (w["end"] - w["start"]) / speed
+                    dur_cs = int(round(dur_seconds * 100))
                     if dur_cs <= 0: dur_cs = 10
                     k_text += f"{{\\k{dur_cs}}}{w['word']} "
 

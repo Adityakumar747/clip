@@ -41,17 +41,25 @@ def extract_audio_wav(video_path: str) -> str:
     logger.info(f"Audio extracted to: {wav_path}")
     return wav_path
 
-def transcribe_audio(video_path: str, language: str = "auto") -> dict:
+def transcribe_audio(video_path: str, language: str = "auto", cancel_check: callable = None) -> dict:
     """
     Transcribes audio using faster-whisper (tiny model, int8 CPU).
     Pre-extracts audio to WAV for maximum speed.
+    Supports live cancellation checks.
     Returns dict with language, duration, text, segments (with word timestamps).
     """
+    if cancel_check and cancel_check():
+        raise RuntimeError("Transcription aborted: Job was cancelled by user.")
+
     model = get_whisper_model()
     lang_param = None if language in ["auto", None, ""] else language
 
     # Pre-extract audio for speed
     audio_path = extract_audio_wav(video_path)
+
+    if cancel_check and cancel_check():
+        raise RuntimeError("Transcription aborted: Job was cancelled by user.")
+
     logger.info(f"Starting transcription for {audio_path}")
 
     segments_raw, info = model.transcribe(
@@ -68,6 +76,8 @@ def transcribe_audio(video_path: str, language: str = "auto") -> dict:
     full_text_list = []
 
     for seg in segments_raw:
+        if cancel_check and cancel_check():
+            raise RuntimeError("Transcription aborted: Job was cancelled by user.")
         seg_dict = {
             "start": round(seg.start, 2),
             "end": round(seg.end, 2),

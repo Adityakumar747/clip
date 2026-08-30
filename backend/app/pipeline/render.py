@@ -1,9 +1,12 @@
 import os
+import uuid
+import shutil
 import subprocess
 import logging
 from app.pipeline.filters import get_filter_ffmpeg_expr
 
 logger = logging.getLogger(__name__)
+
 
 def render_clip(
     source_video_path: str,
@@ -12,7 +15,10 @@ def render_clip(
     reframe_info: dict,
     color_filter_key: str,
     ass_subtitle_path: str,
-    output_mp4_path: str
+    output_mp4_path: str,
+    music_preset: str = "none",
+    music_volume: float = 0.15,
+    custom_music_path: str = None,
 ) -> str:
     """
     Renders clip using ffmpeg:
@@ -20,10 +26,12 @@ def render_clip(
     2. Crops to 9:16 vertical ratio using crop parameters.
     3. Applies color filter preset.
     4. Burns in ASS captions.
-    5. Outputs high-quality 1080x1920 MP4.
+    5. Optionally mixes background music.
+    6. Outputs high-quality 1080x1920 MP4 atomically to avoid locked-file corruption.
     """
     duration = round(end_time - start_time, 2)
     os.makedirs(os.path.dirname(output_mp4_path), exist_ok=True)
+    temp_render_path = output_mp4_path + f".tmp_{uuid.uuid4().hex[:6]}.mp4"
 
     # Crop details
     crop_w = reframe_info.get("crop_w", 1080)
@@ -42,8 +50,11 @@ def render_clip(
         filter_chains.append(color_expr)
 
     # Escape subtitle path for ffmpeg Windows/Unix path compatibility
-    escaped_ass_path = ass_subtitle_path.replace("\\", "/").replace(":", "\\:")
-    filter_chains.append(f"subtitles='{escaped_ass_path}'")
+    if ass_subtitle_path and os.path.exists(ass_subtitle_path):
+        escaped_ass_path = ass_subtitle_path.replace("\\", "/").replace(":", "\\:")
+        filter_chains.append(f"subtitles='{escaped_ass_path}'")
+    else:
+        logger.warning(f"Subtitle file not found at {ass_subtitle_path}, rendering without burned subtitles.")
 
     vf_arg = ",".join(filter_chains)
 
@@ -54,18 +65,72 @@ def render_clip(
         "-i", source_video_path,
         "-vf", vf_arg,
         "-c:v", "libx264",
+        "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
         "-preset", "ultrafast",
         "-crf", "23",
         "-c:a", "aac",
         "-b:a", "128k",
-        output_mp4_path
+        temp_render_path
     ]
 
-    logger.info(f"Running ffmpeg command for {output_mp4_path}")
+    logger.info(f"Running ffmpeg render command for {temp_render_path}")
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     if result.returncode != 0:
         logger.error(f"FFmpeg render error:\n{result.stderr}")
+        if os.path.exists(temp_render_path):
+            try:
+                os.remove(temp_render_path)
+            except Exception:
+                pass
         raise RuntimeError(f"FFmpeg rendering failed: {result.stderr[:200]}")
+
+    current_working_file = temp_render_path
+
+    # Optional: mix in background music
+    if (music_preset and music_preset != "none") or custom_music_path:
+        try:
+            from app.pipeline.music import generate_music_track, mix_music_into_video
+            music_track_path = output_mp4_path.replace(".mp4", f"_music_{uuid.uuid4().hex[:4]}.aac")
+            track = generate_music_track(
+                preset_id=music_preset,
+                duration=duration,
+                output_path=music_track_path,
+                volume=music_volume,
+                custom_music_path=custom_music_path,
+            )
+            if track:
+                mixed_output = output_mp4_path + f".mixed_{uuid.uuid4().hex[:6]}.mp4"
+                mix_music_into_video(current_working_file, track, mixed_output, music_volume=1.0)
+                # Swap working file
+                if os.path.exists(current_working_file):
+                    try:
+                        os.remove(current_working_file)
+                    except Exception:
+                        pass
+                current_working_file = mixed_output
+                # Clean up temp music track
+                try:
+                    os.remove(music_track_path)
+                except Exception:
+                    pass
+        except Exception as music_err:
+            logger.warning(f"Music mixing skipped due to error: {music_err}")
+
+    # Atomic / safe move to destination output_mp4_path
+    try:
+        if os.path.exists(output_mp4_path):
+            try:
+                os.remove(output_mp4_path)
+            except Exception:
+                pass
+        os.replace(current_working_file, output_mp4_path)
+    except Exception:
+        shutil.copy2(current_working_file, output_mp4_path)
+        try:
+            os.remove(current_working_file)
+        except Exception:
+            pass
 
     return output_mp4_path

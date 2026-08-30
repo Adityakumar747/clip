@@ -1,5 +1,16 @@
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
+export interface MusicPreset {
+  id: string;
+  name: string;
+  emoji: string;
+  description: string;
+}
+
+export const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+export type PlaybackSpeed = typeof PLAYBACK_SPEEDS[number];
+
+
 export interface JobParams {
   url: string;
   clip_count: number;
@@ -14,23 +25,44 @@ export interface JobParams {
 
 export interface ClipMeta {
   clip_id: string;
+  clip_index?: number;
   title: string;
+  alt_titles?: string[];
+  description?: string;
+  hashtags?: string[];
   hook_text: string;
   score: number;
   reason: string;
   duration: number;
+  start?: number;
+  end?: number;
+  is_master_reel?: boolean;
+  subtitle_style?: string;
+  color_filter?: string;
+  music_preset?: string;
   download_url: string;
   filepath?: string;
+  updated_at?: number;
+}
+
+export interface ChunkInfo {
+  current: number;
+  total: number;
+  message?: string;
 }
 
 export interface JobStatusResponse {
   job_id: string;
-  status: 'pending' | 'downloading' | 'transcribing' | 'selecting_clips' | 'rendering' | 'done' | 'error';
+  status: 'pending' | 'downloading' | 'transcribing' | 'selecting_clips' | 'rendering' | 'done' | 'error' | 'cancelled';
   progress: string;
   requested_count: number;
   actual_count: number;
   notice?: string;
   error?: string;
+  can_resume?: boolean;
+  is_cancelled?: boolean;
+  checkpoint_stage?: string;
+  chunk_info?: ChunkInfo;
   clips: ClipMeta[];
   zip_download_url?: string;
 }

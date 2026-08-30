@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     HOST: str = os.getenv("HOST", "0.0.0.0")
     PORT: int = int(os.getenv("PORT", "8000"))
     CORS_ORIGINS: str = os.getenv("CORS_ORIGINS", "*")
+    COOKIES_FILE: str = os.getenv("COOKIES_FILE", "")
+    COOKIES_BROWSER: str = os.getenv("COOKIES_BROWSER", "")
 
     class Config:
         env_file = ".env"

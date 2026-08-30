@@ -23,3 +23,31 @@ export async function fetchJobStatus(jobId: string): Promise<JobStatusResponse> 
   }
   return res.json();
 }
+
+export async function resumeJob(jobId: string): Promise<{ job_id: string; status: string; progress: string }> {
+  const res = await fetch(`${API_BASE_URL}/api/jobs/${jobId}/resume`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to resume job' }));
+    throw new Error(err.detail || 'Failed to resume job');
+  }
+
+  return res.json();
+}
+
+export async function cancelJob(jobId: string): Promise<{ job_id: string; status: string; progress: string }> {
+  const res = await fetch(`${API_BASE_URL}/api/jobs/${jobId}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to cancel job' }));
+    throw new Error(err.detail || 'Failed to cancel job');
+  }
+
+  return res.json();
+}

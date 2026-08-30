@@ -49,31 +49,28 @@ def compute_smart_reframe_path(video_path: str, start_time: float, end_time: flo
     end_frame = int(end_time * fps)
     sample_interval = max(1, int(fps / 5))  # ~5fps sampling
 
-    cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
-    current_frame_idx = start_frame
     raw_centers = []
     last_known_center_x = width / 2.0
 
-    while cap.isOpened() and current_frame_idx <= end_frame:
+    for f_idx in range(start_frame, end_frame + 1, sample_interval):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, f_idx)
         ret, frame = cap.read()
         if not ret:
             break
-        if (current_frame_idx - start_frame) % sample_interval == 0:
-            detected_x = None
-            if face_cascade is not None:
-                try:
-                    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                    faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(30, 30))
-                    if len(faces) > 0:
-                        largest = max(faces, key=lambda f: f[2] * f[3])
-                        fx, fy, fw, fh = largest
-                        detected_x = fx + fw / 2.0
-                except Exception as e:
-                    logger.warning(f"Face detection error: {e}")
-            if detected_x is not None:
-                last_known_center_x = detected_x
-            raw_centers.append(last_known_center_x)
-        current_frame_idx += 1
+        detected_x = None
+        if face_cascade is not None:
+            try:
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                faces = face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(30, 30))
+                if len(faces) > 0:
+                    largest = max(faces, key=lambda f: f[2] * f[3])
+                    fx, fy, fw, fh = largest
+                    detected_x = fx + fw / 2.0
+            except Exception as e:
+                logger.warning(f"Face detection error: {e}")
+        if detected_x is not None:
+            last_known_center_x = detected_x
+        raw_centers.append(last_known_center_x)
 
     cap.release()
 
@@ -110,6 +107,16 @@ def compute_smart_reframe_path(video_path: str, start_time: float, end_time: flo
         "path": crop_path
     }
 
+def get_center_crop(video_path: str, target_aspect: float = 9/16) -> dict:
+    """Calculates 9:16 center crop coordinates for a given video file."""
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return _center_crop_fallback(1920, 1080, target_aspect)
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1920
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 1080
+    cap.release()
+    return _center_crop_fallback(width, height, target_aspect)
+
 def _center_crop_fallback(width: int, height: int, target_aspect: float) -> dict:
     crop_h = height
     crop_w = int(crop_h * target_aspect)
@@ -129,4 +136,5 @@ def _center_crop_fallback(width: int, height: int, target_aspect: float) -> dict
         "crop_h": crop_h,
         "path": []
     }
+
 

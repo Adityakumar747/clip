@@ -1,13 +1,195 @@
 'use client';
 
 import React from 'react';
-import { JobStatusResponse, API_BASE_URL } from '@/lib/constants';
-import { Download, Sparkles, CheckCircle2, ShieldCheck, Film, Trophy } from 'lucide-react';
+import { JobStatusResponse, ClipMeta, API_BASE_URL } from '@/lib/constants';
+import { Download, Sparkles, CheckCircle2, ShieldCheck, Film, Trophy, Crown, Copy, Check, Hash, MessageSquareQuote, ChevronDown, ChevronUp } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
 interface Props {
   jobData: JobStatusResponse;
   onReset: () => void;
+}
+
+function ClipCard({ clip, index }: { clip: ClipMeta; index: number }) {
+  const [copiedField, setCopiedField] = React.useState<string | null>(null);
+  const [showAltTitles, setShowAltTitles] = React.useState(false);
+
+  const copyToClipboard = (text: string, fieldKey: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedField(fieldKey);
+    setTimeout(() => setCopiedField(null), 2000);
+  };
+
+  const isMaster = Boolean(clip.is_master_reel);
+  const hashtagsFormatted = (clip.hashtags || []).map(h => h.startsWith('#') ? h : `#${h}`).join(' ');
+
+  return (
+    <div
+      className={`bg-zinc-900 border rounded-3xl overflow-hidden shadow-2xl flex flex-col group transition duration-300 relative ${
+        isMaster
+          ? 'border-amber-500/80 ring-2 ring-amber-500/30 shadow-amber-500/10'
+          : 'border-zinc-800 hover:border-purple-500/50'
+      }`}
+    >
+      {/* Master Reel Banner */}
+      {isMaster && (
+        <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 px-4 py-1.5 flex items-center justify-between text-zinc-950 font-black text-xs tracking-wider uppercase shadow-md">
+          <span className="flex items-center gap-1.5">
+            <Crown className="w-3.5 h-3.5 fill-current" />
+            Top Pick: Master Reel
+          </span>
+          <span className="text-[10px] bg-black/20 text-zinc-950 px-2 py-0.5 rounded-full font-bold">
+            Highest Virality
+          </span>
+        </div>
+      )}
+
+      {/* Vertical Video Player Preview (9:16 Aspect) */}
+      <div className="relative aspect-[9/16] bg-black overflow-hidden">
+        <video
+          key={`${clip.clip_id}-${clip.updated_at || 0}`}
+          src={`${API_BASE_URL}${clip.download_url}?v=${clip.updated_at || Date.now()}`}
+          controls
+          className="w-full h-full object-cover"
+          poster=""
+        />
+        <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md px-3 py-1 rounded-full text-xs font-bold text-zinc-200 border border-white/10 flex items-center gap-1.5">
+          <Film className="w-3.5 h-3.5 text-purple-400" />
+          Clip #{index + 1}
+        </div>
+        <div className="absolute top-3 right-3 bg-purple-600/90 text-white px-3 py-1 rounded-full text-xs font-black shadow-lg flex items-center gap-1">
+          <Trophy className="w-3.5 h-3.5 text-amber-300" />
+          {clip.score}/10
+        </div>
+      </div>
+
+      {/* Metadata & Actions */}
+      <div className="p-6 flex-1 flex flex-col justify-between space-y-4">
+        <div className="space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <h3 className="font-bold text-zinc-100 text-base leading-snug">{clip.title}</h3>
+            <button
+              onClick={() => copyToClipboard(clip.title, `title-${clip.clip_id}`)}
+              title="Copy Title"
+              className="text-zinc-500 hover:text-purple-400 transition p-1 shrink-0"
+            >
+              {copiedField === `title-${clip.clip_id}` ? (
+                <Check className="w-4 h-4 text-emerald-400" />
+              ) : (
+                <Copy className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          <p className="text-xs text-purple-300 font-semibold bg-purple-950/50 border border-purple-800/40 p-2.5 rounded-xl">
+            Hook: &quot;{clip.hook_text}&quot;
+          </p>
+
+          {/* Social Caption */}
+          {clip.description && (
+            <div className="bg-zinc-950/70 border border-zinc-800/60 rounded-xl p-3 text-xs text-zinc-300 space-y-1.5">
+              <div className="flex items-center justify-between text-zinc-400 font-medium">
+                <span className="flex items-center gap-1 text-[11px] text-zinc-400">
+                  <MessageSquareQuote className="w-3.5 h-3.5 text-purple-400" /> Caption
+                </span>
+                <button
+                  onClick={() => copyToClipboard(clip.description || '', `desc-${clip.clip_id}`)}
+                  className="hover:text-zinc-200 transition text-[11px] flex items-center gap-1"
+                >
+                  {copiedField === `desc-${clip.clip_id}` ? (
+                    <span className="text-emerald-400 flex items-center gap-1 font-bold"><Check className="w-3 h-3" /> Copied</span>
+                  ) : (
+                    <span className="flex items-center gap-1 text-zinc-500 hover:text-zinc-300"><Copy className="w-3 h-3" /> Copy</span>
+                  )}
+                </button>
+              </div>
+              <p className="line-clamp-3 italic text-zinc-400 leading-relaxed">{clip.description}</p>
+            </div>
+          )}
+
+          {/* Hashtags Chips */}
+          {clip.hashtags && clip.hashtags.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-zinc-400 flex items-center gap-1">
+                  <Hash className="w-3 h-3 text-pink-400" /> Tags
+                </span>
+                <button
+                  onClick={() => copyToClipboard(hashtagsFormatted, `hash-${clip.clip_id}`)}
+                  className="text-[10px] text-zinc-500 hover:text-zinc-300 transition"
+                >
+                  {copiedField === `hash-${clip.clip_id}` ? (
+                    <span className="text-emerald-400 font-bold">Copied All</span>
+                  ) : (
+                    'Copy Tags'
+                  )}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {clip.hashtags.map((tag, tIdx) => (
+                  <span
+                    key={tIdx}
+                    className="text-[10px] bg-zinc-800/80 hover:bg-zinc-700/80 text-zinc-300 px-2 py-0.5 rounded-md border border-zinc-700/40"
+                  >
+                    #{tag.replace(/^#/, '')}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Alternative Titles Accordion */}
+          {clip.alt_titles && clip.alt_titles.length > 0 && (
+            <div className="border-t border-zinc-800/60 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAltTitles(!showAltTitles)}
+                className="w-full flex items-center justify-between text-xs text-zinc-400 hover:text-zinc-200 transition py-1"
+              >
+                <span className="font-medium text-[11px]">Alt Title Angles ({clip.alt_titles.length})</span>
+                {showAltTitles ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+              {showAltTitles && (
+                <div className="space-y-1.5 mt-2">
+                  {clip.alt_titles.map((at, atIdx) => (
+                    <div
+                      key={atIdx}
+                      className="flex items-center justify-between bg-zinc-950 border border-zinc-800/70 rounded-lg px-2.5 py-1.5 text-xs text-zinc-300 gap-2"
+                    >
+                      <span className="truncate text-[11px]">{at}</span>
+                      <button
+                        onClick={() => copyToClipboard(at, `alt-${clip.clip_id}-${atIdx}`)}
+                        className="text-zinc-500 hover:text-purple-400 shrink-0"
+                      >
+                        {copiedField === `alt-${clip.clip_id}-${atIdx}` ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <p className="text-[11px] text-zinc-500 leading-relaxed italic">{clip.reason}</p>
+        </div>
+
+        <div className="pt-3 border-t border-zinc-800/80 flex items-center justify-between">
+          <span className="text-xs text-zinc-500 font-mono">{clip.duration} seconds</span>
+          <a
+            href={`${API_BASE_URL}${clip.download_url}`}
+            download
+            className="bg-zinc-800 hover:bg-purple-600 text-zinc-200 hover:text-white font-bold text-xs px-4 py-2.5 rounded-xl transition duration-200 flex items-center gap-2"
+          >
+            <Download className="w-4 h-4" /> Download MP4
+          </a>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export default function ResultsGallery({ jobData, onReset }: Props) {
@@ -42,11 +224,11 @@ export default function ResultsGallery({ jobData, onReset }: Props) {
           {countMismatch ? (
             <p className="text-sm text-amber-300 font-medium flex items-center justify-center md:justify-start gap-2 bg-amber-950/40 border border-amber-800/40 px-3 py-1.5 rounded-xl w-fit">
               <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
-              You requested up to {jobData.requested_count} clips — {jobData.actual_count} moments cleared the quality threshold (6/10+), so that's what was produced.
+              You requested up to {jobData.requested_count} clips — {jobData.actual_count} moments cleared the quality threshold (6/10+), so that&apos;s what was produced.
             </p>
           ) : (
             <p className="text-sm text-zinc-400">
-              All requested moments met virality standards. Ready for TikTok, Reels & Shorts.
+              All requested moments met virality standards. Ready for TikTok, Reels &amp; Shorts.
             </p>
           )}
         </div>
@@ -67,50 +249,7 @@ export default function ResultsGallery({ jobData, onReset }: Props) {
       {/* Grid of Vertical Video Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-8">
         {jobData.clips.map((clip, idx) => (
-          <div
-            key={clip.clip_id}
-            className="bg-zinc-900 border border-zinc-800 rounded-3xl overflow-hidden shadow-2xl flex flex-col group hover:border-purple-500/50 transition duration-300"
-          >
-            {/* Vertical Video Player Preview (9:16 Aspect) */}
-            <div className="relative aspect-[9/16] bg-black overflow-hidden">
-              <video
-                src={`${API_BASE_URL}${clip.download_url}`}
-                controls
-                className="w-full h-full object-cover"
-                poster=""
-              />
-              <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md px-3 py-1 rounded-full text-xs font-bold text-zinc-200 border border-white/10 flex items-center gap-1.5">
-                <Film className="w-3.5 h-3.5 text-purple-400" />
-                Clip #{idx + 1}
-              </div>
-              <div className="absolute top-3 right-3 bg-purple-600/90 text-white px-3 py-1 rounded-full text-xs font-black shadow-lg flex items-center gap-1">
-                <Trophy className="w-3.5 h-3.5 text-amber-300" />
-                {clip.score}/10
-              </div>
-            </div>
-
-            {/* Metadata & Actions */}
-            <div className="p-6 flex-1 flex flex-col justify-between space-y-4">
-              <div className="space-y-2">
-                <h3 className="font-bold text-zinc-100 text-base line-clamp-1">{clip.title}</h3>
-                <p className="text-xs text-purple-300 font-semibold bg-purple-950/50 border border-purple-800/40 p-2.5 rounded-xl">
-                  Hook: &quot;{clip.hook_text}&quot;
-                </p>
-                <p className="text-xs text-zinc-400 leading-relaxed italic">{clip.reason}</p>
-              </div>
-
-              <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between">
-                <span className="text-xs text-zinc-500 font-mono">{clip.duration} seconds</span>
-                <a
-                  href={`${API_BASE_URL}${clip.download_url}`}
-                  download
-                  className="bg-zinc-800 hover:bg-purple-600 text-zinc-200 hover:text-white font-bold text-xs px-4 py-2.5 rounded-xl transition duration-200 flex items-center gap-2"
-                >
-                  <Download className="w-4 h-4" /> Download MP4
-                </a>
-              </div>
-            </div>
-          </div>
+          <ClipCard key={clip.clip_id || idx} clip={clip} index={idx} />
         ))}
       </div>
 
