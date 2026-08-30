@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { SUBTITLE_STYLES, COLOR_FILTERS, VIDEO_QUALITIES, JobParams, API_BASE_URL } from '@/lib/constants';
+import { SUBTITLE_STYLES, COLOR_FILTERS, VIDEO_QUALITIES, PLAYBACK_SPEEDS, PlaybackSpeed, JobParams, API_BASE_URL } from '@/lib/constants';
 import { Sparkles, Sliders, Play, Video, Wand2, ShieldAlert, Cpu, UploadCloud, FileVideo, CheckCircle2, Loader2, Gauge } from 'lucide-react';
 
 interface Props {
@@ -21,6 +21,7 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
   const [maxLen, setMaxLen] = React.useState(60);
   const [aiProvider, setAiProvider] = React.useState('groq');
   const [videoQuality, setVideoQuality] = React.useState('1080p');
+  const [renderSpeed, setRenderSpeed] = React.useState<PlaybackSpeed>(1);
   const [subtitleStyle, setSubtitleStyle] = React.useState('bold_karaoke_yellow');
   const [colorFilter, setColorFilter] = React.useState('none');
   const [autoReframe, setAutoReframe] = React.useState(true);
@@ -67,6 +68,7 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
       max_len: maxLen,
       ai_provider: aiProvider,
       video_quality: videoQuality,
+      speed: renderSpeed,
       subtitle_style: subtitleStyle,
       color_filter: colorFilter,
       auto_reframe: autoReframe,
@@ -308,7 +310,7 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
       </div>
 
       {/* Sliders Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 bg-zinc-900 border border-zinc-800/80 rounded-2xl p-6 shadow-xl">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-zinc-900 border border-zinc-800/80 rounded-2xl p-6 shadow-xl">
         {/* Clip Count Slider */}
         <div className="space-y-3">
           <div className="flex justify-between items-center">
@@ -360,6 +362,36 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
             </div>
           </div>
           <p className="text-xs text-zinc-500">Generate anywhere from 1 to 80 viral clips in one go</p>
+        </div>
+
+        {/* Initial Render Speed */}
+        <div className="space-y-3">
+          <div className="flex justify-between items-center">
+            <label className="text-sm font-medium text-zinc-300 flex items-center gap-2">
+              <Gauge className="w-4 h-4 text-amber-400" />
+              Render Speed
+            </label>
+            <span className="bg-amber-900/60 text-amber-300 font-bold px-3 py-1 rounded-full text-xs border border-amber-700/50">
+              {renderSpeed}x
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {PLAYBACK_SPEEDS.map((speed) => (
+              <button
+                key={speed}
+                type="button"
+                onClick={() => setRenderSpeed(speed)}
+                className={`py-2 px-1 rounded-xl text-xs font-bold transition-all border text-center ${
+                  renderSpeed === speed
+                    ? 'border-amber-500 bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/50'
+                    : 'border-zinc-700 hover:border-zinc-600 bg-zinc-800/50 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {speed}x
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-zinc-500">Applies to the first render for every generated clip</p>
         </div>
 
         {/* Clip Duration Range */}

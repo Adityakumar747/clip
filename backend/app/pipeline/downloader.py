@@ -6,6 +6,86 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+def _quality_label_for_height(height: int) -> str:
+    if height >= 2160:
+        return "4k"
+    if height >= 1080:
+        return "1080p"
+    if height >= 720:
+        return "720p"
+    return f"{height}p" if height > 0 else "unknown"
+
+
+def inspect_source_quality(url: str) -> dict:
+    """
+    Checks the best available source resolution without downloading the full video.
+    Local files are probed with OpenCV; URLs are inspected through yt-dlp metadata.
+    """
+    if os.path.isfile(url):
+        width = 0
+        height = 0
+        duration = 0
+        try:
+            import cv2
+            cap = cv2.VideoCapture(url)
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+            cap.release()
+            duration = int(frame_count / fps) if fps > 0 else 0
+        except Exception:
+            pass
+        return {
+            "source_type": "local",
+            "title": os.path.splitext(os.path.basename(url))[0],
+            "width": width,
+            "height": height,
+            "duration": duration,
+            "best_quality": _quality_label_for_height(height),
+            "is_true_4k": height >= 2160,
+        }
+
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "extractor_args": {
+            "youtube": {
+                "player_client": ["android", "web"],
+            }
+        },
+    }
+
+    cookie_path = _find_cookie_file()
+    if cookie_path:
+        ydl_opts["cookiefile"] = cookie_path
+    elif settings.COOKIES_BROWSER:
+        ydl_opts["cookiesfrombrowser"] = (settings.COOKIES_BROWSER,)
+
+    with YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+
+    formats = info.get("formats") or []
+    video_formats = [
+        f for f in formats
+        if f.get("height") and f.get("vcodec") and f.get("vcodec") != "none"
+    ]
+    best = max(video_formats, key=lambda f: int(f.get("height") or 0), default={})
+    height = int(best.get("height") or info.get("height") or 0)
+    width = int(best.get("width") or info.get("width") or 0)
+
+    return {
+        "source_type": "url",
+        "title": info.get("title", "Video"),
+        "width": width,
+        "height": height,
+        "duration": info.get("duration", 0),
+        "best_quality": _quality_label_for_height(height),
+        "is_true_4k": height >= 2160,
+    }
+
+
 def _find_cookie_file() -> str | None:
     """Finds cookies.txt if provided in config or present in standard project directories."""
     candidates = [
@@ -134,4 +214,3 @@ def download_video(url: str, output_dir: str, job_id: str, cancel_check: callabl
                 "(Or use any public non-age-restricted YouTube URL)."
             ) from e
         raise
-

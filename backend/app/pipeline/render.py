@@ -50,15 +50,29 @@ def render_clip(
     q_clean = str(video_quality or "1080p").lower().strip()
     if q_clean in ("4k", "2160p", "uhd"):
         scale_w, scale_h = 2160, 3840
+        encoder_preset = "medium"
+        crf = "18"
+        audio_bitrate = "192k"
+        sharpen_filter = "unsharp=5:5:0.45:5:5:0.0"
     elif q_clean in ("720p", "hd"):
         scale_w, scale_h = 720, 1280
+        encoder_preset = "ultrafast"
+        crf = "23"
+        audio_bitrate = "128k"
+        sharpen_filter = None
     else:
         scale_w, scale_h = 1080, 1920
+        encoder_preset = "fast"
+        crf = "20"
+        audio_bitrate = "160k"
+        sharpen_filter = "unsharp=5:5:0.3:5:5:0.0"
 
     filter_chains = [
         f"crop={crop_w}:{crop_h}:{crop_x}:{crop_y}",
-        f"scale={scale_w}:{scale_h}"
+        f"scale={scale_w}:{scale_h}:flags=lanczos",
     ]
+    if sharpen_filter:
+        filter_chains.append(sharpen_filter)
 
     # Color filter chain (if set)
     color_expr = get_filter_ffmpeg_expr(color_filter_key)
@@ -101,14 +115,17 @@ def render_clip(
         "-c:v", "libx264",
         "-pix_fmt", "yuv420p",
         "-movflags", "+faststart",
-        "-preset", "ultrafast",
-        "-crf", "23",
+        "-preset", encoder_preset,
+        "-crf", crf,
         "-c:a", "aac",
-        "-b:a", "128k",
+        "-b:a", audio_bitrate,
         temp_render_path
     ])
 
-    logger.info(f"Running ffmpeg render command (speed={speed_val}x, quality={scale_w}x{scale_h}) for {temp_render_path}")
+    logger.info(
+        f"Running ffmpeg render command (speed={speed_val}x, quality={scale_w}x{scale_h}, "
+        f"preset={encoder_preset}, crf={crf}) for {temp_render_path}"
+    )
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     if result.returncode != 0:

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.queue import create_job, get_job, resume_job, cancel_job, re_render_clip, re_render_all_clips, jobs_db
+from app.pipeline.downloader import inspect_source_quality
 
 app = FastAPI(title="AI Clipping Agent API", version="2.0.0")
 
@@ -59,6 +60,10 @@ class ReRenderRequest(BaseModel):
     speed: Optional[float] = Field(default=None, ge=0.5, le=2.0)
 
 
+class SourceQualityRequest(BaseModel):
+    url: str
+
+
 @app.get("/")
 def read_root():
     return {
@@ -69,6 +74,16 @@ def read_root():
             "default_provider": settings.DEFAULT_AI_PROVIDER,
         }
     }
+
+
+@app.post("/api/source-quality")
+def check_source_quality(payload: SourceQualityRequest):
+    if not payload.url.strip():
+        raise HTTPException(status_code=400, detail="Source URL or file path is required.")
+    try:
+        return inspect_source_quality(payload.url.strip())
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not inspect source quality: {str(e)}")
 
 
 @app.get("/api/providers")
@@ -316,5 +331,4 @@ def update_clip_title(job_id: str, clip_index: int, payload: TitleUpdateRequest)
     from app.queue import _save_job_to_disk
     _save_job_to_disk(job)
     return {"status": "updated", "title": clips[clip_index - 1]["title"]}
-
 

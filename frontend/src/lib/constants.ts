@@ -55,6 +55,16 @@ export interface JobParams {
   speed?: number;
 }
 
+export interface SourceQualityResponse {
+  source_type: 'url' | 'local';
+  title: string;
+  width: number;
+  height: number;
+  duration: number;
+  best_quality: string;
+  is_true_4k: boolean;
+}
+
 export interface ClipMeta {
   clip_id: string;
   clip_index?: number;
