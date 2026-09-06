@@ -94,13 +94,17 @@ def analyze_video_content(video_path: str, audio_transcript: Optional[str] = Non
                 f"Video context / transcript: {audio_transcript or os.path.basename(video_path)}. "
                 "Summarize what is happening in 3 concise bullet points focusing on the hook, tension, and climax."
             )
-            chat = groq_client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=150,
-                temperature=0.4
-            )
-            return chat.choices[0].message.content.strip()
+            for m_id in ["qwen/qwen3.8-27b", "qwen/qwen3.6-27b", "openai/gpt-oss-120b"]:
+                try:
+                    chat = groq_client.chat.completions.create(
+                        model=m_id,
+                        messages=[{"role": "user", "content": prompt}],
+                        max_tokens=150,
+                        temperature=0.4
+                    )
+                    return chat.choices[0].message.content.strip()
+                except Exception as m_err:
+                    continue
         except Exception as e:
             logger.warning(f"Groq analysis fallback: {e}")
 

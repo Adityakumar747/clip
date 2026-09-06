@@ -420,9 +420,11 @@ def generate_shorts_script(payload: ShortsScriptRequest):
     source_url = None
     if raw_input.startswith("http://") or raw_input.startswith("https://"):
         source_url = raw_input
-        from app.pipeline.downloader import download_youtube_video
+        from app.pipeline.downloader import download_video
         try:
-            video_path, info = download_youtube_video(raw_input, target_quality="1080p")
+            download_dir = os.path.join(settings.STORAGE_DIR, f"shorts_src_{uuid.uuid4().hex[:8]}")
+            dl_info = download_video(raw_input, output_dir=download_dir, job_id="shorts_src", quality="1080p")
+            video_path = dl_info["filepath"]
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Failed to download source video: {str(e)}")
     elif not os.path.exists(video_path):

@@ -10,6 +10,7 @@ import os
 import subprocess
 import logging
 from typing import Optional
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -200,3 +201,29 @@ def mix_music_into_video(
         logger.error(f"FFmpeg music mix failed: {result.stderr[:300]}")
         raise RuntimeError(f"Music mixing failed: {result.stderr[:200]}")
     return output_path
+
+
+def get_preset_path(preset_id: str, duration: float = 30.0) -> Optional[str]:
+    """
+    Returns or synthesizes an audio track file for the given preset.
+    Maps frontend mood tags ('suspense', 'dark_mystery', etc.) to synthesized ambient tracks.
+    """
+    alias_map = {
+        "suspense": "cinematic_dramatic",
+        "dark_mystery": "high_energy_phonk",
+        "upbeat": "upbeat_synth",
+        "cinematic": "cinematic_dramatic",
+        "lofi": "chill_lofi",
+    }
+    actual_id = alias_map.get(preset_id, preset_id)
+    if actual_id == "none" or actual_id not in MUSIC_PRESETS:
+        return None
+
+    music_cache_dir = os.path.join(settings.STORAGE_DIR, "music_cache")
+    os.makedirs(music_cache_dir, exist_ok=True)
+    out_file = os.path.join(music_cache_dir, f"track_{actual_id}_{int(duration)}.aac")
+    if os.path.exists(out_file):
+        return out_file
+
+    return generate_music_track(actual_id, duration=duration, output_path=out_file)
+

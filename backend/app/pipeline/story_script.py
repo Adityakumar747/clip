@@ -54,18 +54,24 @@ def generate_dual_language_scripts(visual_summary: str, niche: str = "story", ta
         try:
             from groq import Groq
             client = Groq(api_key=settings.GROQ_API_KEY)
-            response = client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_content}
-                ],
-                response_format={"type": "json_object"},
-                temperature=0.7,
-                max_tokens=500
-            )
-            data = json.loads(response.choices[0].message.content)
-            return data
+            models_to_try = ["qwen/qwen3.8-27b", "qwen/qwen3.6-27b", "openai/gpt-oss-120b"]
+            for model_id in models_to_try:
+                try:
+                    response = client.chat.completions.create(
+                        model=model_id,
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_content}
+                        ],
+                        response_format={"type": "json_object"},
+                        temperature=0.7,
+                        max_tokens=500
+                    )
+                    data = json.loads(response.choices[0].message.content)
+                    return data
+                except Exception as model_err:
+                    logger.warning(f"Groq model {model_id} failed: {model_err}")
+                    continue
         except Exception as e:
             logger.warning(f"Groq dual script generation error: {e}")
 

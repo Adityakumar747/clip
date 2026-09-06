@@ -95,7 +95,8 @@ export function ShortsCreatorForm({ onScriptGenerated }: ShortsCreatorFormProps)
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!url.trim()) {
+    const cleanUrl = url.trim();
+    if (!cleanUrl) {
       setError('Please provide a YouTube video link or upload a video file.');
       return;
     }
@@ -104,10 +105,17 @@ export function ShortsCreatorForm({ onScriptGenerated }: ShortsCreatorFormProps)
     setError(null);
 
     try {
-      const scriptData = await generateShortsScript(url.trim(), niche, targetDuration);
+      const scriptData = await generateShortsScript(cleanUrl, niche, targetDuration);
       onScriptGenerated(scriptData);
     } catch (err: any) {
-      setError(err.message || 'Failed to analyze video and generate storyline.');
+      const rawMsg = err.message || '';
+      if (rawMsg.includes('Failed to fetch')) {
+        setError('Could not connect to backend server. Please verify the backend is running at http://localhost:8000.');
+      } else if (rawMsg.toLowerCase().includes('unavailable')) {
+        setError('This video appears to be unavailable, deleted, or private on YouTube. Please double check the link for typos.');
+      } else {
+        setError(rawMsg || 'Failed to analyze video and generate storyline.');
+      }
     } finally {
       setIsLoading(false);
     }
