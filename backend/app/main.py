@@ -332,3 +332,293 @@ def update_clip_title(job_id: str, clip_index: int, payload: TitleUpdateRequest)
     _save_job_to_disk(job)
     return {"status": "updated", "title": clips[clip_index - 1]["title"]}
 
+
+# ==========================================
+# VIRAL SHORTS & REELS STUDIO ENDPOINTS
+# ==========================================
+
+class ShortsScriptRequest(BaseModel):
+    url_or_path: str
+    niche: str = Field(default="story", description="gaming, story, motivation, money, cartoon, general")
+    target_duration: int = Field(default=30, ge=15, le=90)
+
+
+class CustomSubtitleStyle(BaseModel):
+    font_family: str = "Arial Black"
+    font_size: int = 72
+    primary_color: str = "#FFE600"
+    secondary_color: str = "#FFFFFF"
+    outline_color: str = "#000000"
+    outline_width: int = 5
+    box_enabled: bool = False
+    box_color: str = "#000000"
+    box_opacity: float = 0.7
+    position: str = "bottom"
+    chunk_size: int = 3
+
+
+class ShortsRenderRequest(BaseModel):
+    project_id: Optional[str] = None
+    source_video_path: Optional[str] = None
+    language: str = "en"  # "en" or "hi"
+    script_text: str
+    hook_text: str = ""
+    title: str = ""
+    niche: str = "story"
+    voice_key: str = "en_us_christopher"
+    sfx_type: str = "whoosh"  # "whoosh", "pop", "hit", "none"
+    fade_transition: bool = True
+    music_preset: str = "suspense"
+    music_volume: float = 0.12
+    color_filter: str = "none"
+    subtitle_style: CustomSubtitleStyle = CustomSubtitleStyle()
+
+
+class ChannelCreateRequest(BaseModel):
+    platform: str  # "youtube" or "instagram"
+    name: str
+    niche: str = "general"
+    target_audience: str = "US"
+    credentials: dict = {}
+
+
+class BulkScheduleRequest(BaseModel):
+    video_ids: list[str]
+    platform: str = "youtube"
+    channel_id: Optional[str] = None
+    privacy: str = "unlisted"
+    time_slot: str = "daily_10pm"
+
+
+class FeedbackLogRequest(BaseModel):
+    hook_text: str
+    niche: str
+    language: str
+    score: int = 8
+    notes: Optional[str] = None
+
+
+@app.get("/api/tts/voices")
+def get_tts_voices():
+    from app.pipeline.tts_engine import get_available_voices
+    return {"voices": get_available_voices()}
+
+
+@app.post("/api/shorts/generate-script")
+def generate_shorts_script(payload: ShortsScriptRequest):
+    """
+    1. Downloads or resolves the input video.
+    2. Analyzes actual video content accurately (no random stories).
+    3. Generates synchronized Dual-Language (US English + Hindi) scripts starting with hooks.
+    """
+    raw_input = payload.url_or_path.strip()
+    if not raw_input:
+        raise HTTPException(status_code=400, detail="Video URL or file path is required.")
+
+    # Check if input is a URL or local file
+    video_path = raw_input
+    source_url = None
+    if raw_input.startswith("http://") or raw_input.startswith("https://"):
+        source_url = raw_input
+        from app.pipeline.downloader import download_youtube_video
+        try:
+            video_path, info = download_youtube_video(raw_input, target_quality="1080p")
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to download source video: {str(e)}")
+    elif not os.path.exists(video_path):
+        raise HTTPException(status_code=404, detail=f"Source video path does not exist: {video_path}")
+
+    # 1. Analyze video content accurately
+    from app.pipeline.story_analyzer import analyze_video_content
+    from app.pipeline.story_script import generate_dual_language_scripts
+    from app.db import save_shorts_project
+
+    visual_summary = analyze_video_content(video_path, niche=payload.niche)
+
+    # 2. Generate dual-language scripts
+    script_data = generate_dual_language_scripts(visual_summary, niche=payload.niche, target_duration=payload.target_duration)
+
+    # 3. Save project to SQLite
+    project_id = save_shorts_project(
+        title=script_data.get("title_en", "Viral Short"),
+        niche=payload.niche,
+        source_url=source_url,
+        source_path=video_path,
+        visual_summary=visual_summary,
+        english_script=script_data.get("script_en", ""),
+        hindi_script=script_data.get("script_hi", "")
+    )
+
+    return {
+        "project_id": project_id,
+        "source_video_path": video_path,
+        "visual_summary": visual_summary,
+        "niche": payload.niche,
+        "scripts": script_data
+    }
+
+
+@app.post("/api/shorts/render")
+def render_shorts_video(payload: ShortsRenderRequest):
+    """
+    Renders the customized 9:16 Short:
+    - Synthesizes neural voiceover (Edge-TTS)
+    - Generates millisecond word timestamps
+    - Assembles video with 9:16 crop, fade-in/out, Whoosh/Pop SFX, ducked music & ASS subtitles
+    """
+    source_path = payload.source_video_path
+    if not source_path and payload.project_id:
+        from app.db import get_db_connection
+        conn = get_db_connection()
+        proj = conn.execute("SELECT source_path FROM shorts_projects WHERE id = ?", (payload.project_id,)).fetchone()
+        conn.close()
+        if proj and proj["source_path"]:
+            source_path = proj["source_path"]
+
+    if not source_path or not os.path.exists(source_path):
+        raise HTTPException(status_code=400, detail="Valid source video path is required.")
+
+    if not payload.script_text.strip():
+        raise HTTPException(status_code=400, detail="Script narration text cannot be empty.")
+
+    from app.pipeline.tts_engine import synthesize_and_timestamp
+    from app.pipeline.render_shorts import render_story_short
+    from app.db import save_rendered_video
+
+    # 1. Synthesize audio + timestamps
+    tts_result = synthesize_and_timestamp(payload.script_text, voice_key=payload.voice_key)
+
+    # 2. Render 9:16 video
+    unique_filename = f"short_{payload.language}_{payload.niche}_{uuid.uuid4().hex[:6]}.mp4"
+    render_res = render_story_short(
+        source_video_path=source_path,
+        speech_audio_path=tts_result["audio_path"],
+        word_timestamps=tts_result["words"],
+        hook_text=payload.hook_text,
+        output_filename=unique_filename,
+        sfx_type=payload.sfx_type,
+        fade_transition=payload.fade_transition,
+        music_preset=payload.music_preset,
+        music_volume=payload.music_volume,
+        custom_subtitle_style=payload.subtitle_style.model_dump(),
+        color_filter=payload.color_filter
+    )
+
+    # 3. Save to database
+    vid_id = save_rendered_video(
+        project_id=payload.project_id or "custom",
+        language=payload.language,
+        title=payload.title or f"Viral {payload.niche.title()} Short",
+        hook_text=payload.hook_text,
+        video_path=render_res["video_path"],
+        duration=render_res["duration"],
+        niche=payload.niche,
+        tags=["shorts", "viral", payload.niche],
+        settings=payload.model_dump()
+    )
+
+    return {
+        "video_id": vid_id,
+        "video_url": f"/api/rendered-shorts/{unique_filename}",
+        "filename": unique_filename,
+        "duration": render_res["duration"],
+        "title": payload.title,
+        "language": payload.language,
+        "hook_text": payload.hook_text
+    }
+
+
+@app.get("/api/rendered-shorts/{filename}")
+def stream_rendered_short(filename: str):
+    shorts_dir = os.path.join(settings.STORAGE_DIR, "rendered_shorts")
+    filepath = os.path.join(shorts_dir, filename)
+    if not os.path.exists(filepath):
+        raise HTTPException(status_code=404, detail="Rendered short not found.")
+    return FileResponse(
+        filepath,
+        media_type="video/mp4",
+        filename=filename,
+        headers={"Accept-Ranges": "bytes", "Cache-Control": "no-cache"}
+    )
+
+
+@app.get("/api/rendered-videos")
+def get_rendered_videos():
+    from app.db import list_rendered_videos
+    videos = list_rendered_videos()
+    for v in videos:
+        v["url"] = f"/api/rendered-shorts/{os.path.basename(v['video_path'])}"
+    return {"videos": videos}
+
+
+@app.get("/api/publisher/channels")
+def get_channels():
+    from app.db import list_channels
+    return {"channels": list_channels()}
+
+
+@app.post("/api/publisher/channels")
+def create_channel(payload: ChannelCreateRequest):
+    from app.db import save_channel
+    ch_id = save_channel(
+        platform=payload.platform,
+        name=payload.name,
+        niche=payload.niche,
+        target_audience=payload.target_audience,
+        credentials=payload.credentials
+    )
+    return {"channel_id": ch_id, "status": "created"}
+
+
+@app.get("/api/publisher/queue")
+def get_publish_queue():
+    from app.db import list_publish_queue
+    return {"queue": list_publish_queue()}
+
+
+@app.post("/api/publisher/queue")
+def queue_bulk_videos(payload: BulkScheduleRequest):
+    from app.pipeline.publisher.scheduler import schedule_bulk_videos
+    q_ids = schedule_bulk_videos(
+        video_ids=payload.video_ids,
+        platform=payload.platform,
+        channel_id=payload.channel_id,
+        privacy=payload.privacy,
+        time_slot=payload.time_slot
+    )
+    return {"scheduled_count": len(q_ids), "queue_ids": q_ids}
+
+
+@app.post("/api/publisher/queue/{queue_id}/run")
+def run_single_queue_upload(queue_id: str):
+    from app.db import list_publish_queue
+    from app.pipeline.publisher.scheduler import process_queue_item
+    queue = list_publish_queue()
+    item = next((q for q in queue if q["id"] == queue_id), None)
+    if not item:
+        raise HTTPException(status_code=404, detail="Queue item not found")
+    res = process_queue_item(item)
+    return {"status": "processed", "result": res}
+
+
+@app.post("/api/publisher/run-all-due")
+def trigger_due_uploads():
+    from app.pipeline.publisher.scheduler import run_due_scheduled_uploads
+    results = run_due_scheduled_uploads()
+    return {"executed_count": len(results), "results": results}
+
+
+@app.post("/api/analytics/feedback")
+def log_hook_feedback(payload: FeedbackLogRequest):
+    from app.db import get_db_connection
+    import uuid
+    conn = get_db_connection()
+    conn.execute(
+        "INSERT INTO hook_analytics (id, hook_text, niche, language, score, notes) VALUES (?, ?, ?, ?, ?, ?)",
+        (f"ana_{uuid.uuid4().hex[:8]}", payload.hook_text, payload.niche, payload.language, payload.score, payload.notes)
+    )
+    conn.commit()
+    conn.close()
+    return {"status": "logged", "score": payload.score}
+
+

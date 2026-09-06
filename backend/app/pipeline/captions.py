@@ -70,6 +70,20 @@ STYLE_PRESETS = {
     }
 }
 
+def hex_to_ass_color(hex_str: str, alpha: float = 1.0) -> str:
+    """Converts a standard CSS #RRGGBB hex string and alpha (0.0 to 1.0) to ASS &HAABBGGRR."""
+    cleaned = hex_str.lstrip("#")
+    if len(cleaned) == 6:
+        r = int(cleaned[0:2], 16)
+        g = int(cleaned[2:4], 16)
+        b = int(cleaned[4:6], 16)
+    else:
+        r, g, b = 255, 255, 255
+    # ASS alpha: 0 is completely opaque (&H00), 255 is completely transparent (&HFF)
+    ass_alpha = int(round((1.0 - max(0.0, min(1.0, float(alpha)))) * 255))
+    return f"&H{ass_alpha:02X}{b:02X}{g:02X}{r:02X}"
+
+
 def generate_ass_subtitles(
     segments: list,
     clip_start: float,
@@ -160,4 +174,80 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f.write(ass_header + "\n".join(events))
 
     return output_path
+
+
+def generate_custom_ass_subtitles(
+    words: list,
+    output_path: str,
+    hook_text: str = "",
+    font_family: str = "Arial Black",
+    font_size: int = 72,
+    primary_color: str = "#FFE600",
+    secondary_color: str = "#FFFFFF",
+    outline_color: str = "#000000",
+    outline_width: int = 4,
+    box_enabled: bool = False,
+    box_color: str = "#000000",
+    box_opacity: float = 0.7,
+    position: str = "bottom",
+    chunk_size: int = 3
+) -> str:
+    """
+    Generates a customized ASS subtitle file with user-defined fonts, colors,
+    box background, opacity, and hook overlays.
+    """
+    alignment = 2 if position == "bottom" else (5 if position == "center" else 8)
+    margin_v = 180 if position == "bottom" else (0 if position == "center" else 120)
+    border_style = 3 if box_enabled else 1
+    
+    pri_ass = hex_to_ass_color(primary_color, alpha=1.0)
+    sec_ass = hex_to_ass_color(secondary_color, alpha=1.0)
+    out_ass = hex_to_ass_color(outline_color, alpha=1.0)
+    back_ass = hex_to_ass_color(box_color, alpha=box_opacity if box_enabled else 0.0)
+
+    ass_header = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: CustomDefault,{font_family},{font_size},{pri_ass},{sec_ass},{out_ass},{back_ass},1,0,0,0,100,100,0,0,{border_style},{outline_width},2,{alignment},50,50,{margin_v},1
+Style: HookStyle,{font_family},76,&H0000FFFF,&H00FFFFFF,&H00000000,&HCC000000,1,0,0,0,100,100,0,0,3,14,0,8,60,60,260,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    events = []
+
+    # Opening Hook overlay (first 2.5s)
+    if hook_text:
+        events.append(f"Dialogue: 1,0:00:00.00,0:00:02.50,HookStyle,,0,0,0,,🔥 {hook_text.upper()}")
+
+    # Group words into chunks
+    if words:
+        c_size = max(1, min(6, chunk_size))
+        for i in range(0, len(words), c_size):
+            chunk = words[i:i + c_size]
+            c_start = max(0.0, chunk[0]["start"])
+            c_end = max(c_start + 0.3, chunk[-1]["end"])
+
+            t_s = format_ass_time(c_start)
+            t_e = format_ass_time(c_end)
+
+            k_text = ""
+            for w in chunk:
+                dur_cs = int(round((w["end"] - w["start"]) * 100))
+                if dur_cs <= 0:
+                    dur_cs = 12
+                k_text += f"{{\\k{dur_cs}}}{w['word']} "
+
+            events.append(f"Dialogue: 0,{t_s},{t_e},CustomDefault,,0,0,0,,{k_text.strip()}")
+
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(ass_header + "\n".join(events))
+
+    return output_path
+
 
