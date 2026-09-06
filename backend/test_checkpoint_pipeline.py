@@ -43,16 +43,39 @@ def test_checkpoint_persistence():
         assert len(loaded["chunk_candidates"]) == 2
         print("Checkpoint save/load test passed!\n")
 
+def test_cleanup_stale_source_downloads():
+    print("--- Testing stale source cleanup ---")
+    from app.pipeline.downloader import cleanup_stale_source_downloads
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        partial_path = os.path.join(tmp_dir, "source.mp4.part")
+        partial_f248 = os.path.join(tmp_dir, "source.f248.webm.part")
+        invalid_source = os.path.join(tmp_dir, "source.mp4")
+
+        with open(partial_path, "wb") as f:
+            f.write(b"partial")
+        with open(partial_f248, "wb") as f:
+            f.write(b"partial")
+        with open(invalid_source, "wb") as f:
+            f.write(b"bad")
+
+        cleanup_stale_source_downloads(tmp_dir)
+
+        assert not os.path.exists(partial_path)
+        assert not os.path.exists(partial_f248)
+        assert not os.path.exists(invalid_source)
+        print("Stale source cleanup test passed!\n")
+
 def test_stage_bypass_resume():
     print("--- Testing Full Stage Bypass Checkpointing ---")
     job_id = "test_chk_bypass"
     output_dir = os.path.join(settings.STORAGE_DIR, job_id)
     os.makedirs(output_dir, exist_ok=True)
 
-    # 1. Create a dummy source file
+    # 1. Create a minimal valid-looking mp4 source file so the checkpoint bypass test mirrors a real cached download.
     source_file = os.path.join(output_dir, "source.mp4")
     with open(source_file, "wb") as sf:
-        sf.write(b"0" * 1024) # dummy 1KB video
+        sf.write(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00\x00\x00\x00\x00" + b"0" * 4096)
 
     # 2. Create a dummy transcript
     transcript_file = os.path.join(output_dir, "transcript.json")

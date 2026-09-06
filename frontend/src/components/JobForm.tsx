@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { SUBTITLE_STYLES, COLOR_FILTERS, VIDEO_QUALITIES, PLAYBACK_SPEEDS, PlaybackSpeed, JobParams, API_BASE_URL } from '@/lib/constants';
+import { inspectSourceQuality } from '@/lib/api';
 import { Sparkles, Sliders, Play, Video, Wand2, ShieldAlert, Cpu, UploadCloud, FileVideo, CheckCircle2, Loader2, Gauge } from 'lucide-react';
 
 interface Props {
@@ -25,6 +26,32 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
   const [subtitleStyle, setSubtitleStyle] = React.useState('bold_karaoke_yellow');
   const [colorFilter, setColorFilter] = React.useState('none');
   const [autoReframe, setAutoReframe] = React.useState(true);
+  const [qualityCheck, setQualityCheck] = React.useState<null | {
+    title: string;
+    height: number;
+    best_quality: string;
+  }>(null);
+  const [isCheckingQuality, setIsCheckingQuality] = React.useState(false);
+
+  const submitWithSelectedQuality = (finalQuality: string) => {
+    const params: JobParams = {
+      url: url.trim(),
+      clip_count: clipCount,
+      min_len: minLen,
+      max_len: maxLen,
+      ai_provider: aiProvider,
+      video_quality: finalQuality,
+      speed: renderSpeed,
+      subtitle_style: subtitleStyle,
+      color_filter: colorFilter,
+      auto_reframe: autoReframe,
+      language: 'auto',
+    };
+
+    setVideoQuality(finalQuality);
+    setQualityCheck(null);
+    onSubmit(params);
+  };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -58,22 +85,32 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!url.trim()) return;
-    onSubmit({
-      url: url.trim(),
-      clip_count: clipCount,
-      min_len: minLen,
-      max_len: maxLen,
-      ai_provider: aiProvider,
-      video_quality: videoQuality,
-      speed: renderSpeed,
-      subtitle_style: subtitleStyle,
-      color_filter: colorFilter,
-      auto_reframe: autoReframe,
-      language: 'auto',
-    });
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl) return;
+
+    if (videoQuality === '4k') {
+      try {
+        setIsCheckingQuality(true);
+        const sourceQuality = await inspectSourceQuality(trimmedUrl);
+
+        if (!sourceQuality.is_true_4k) {
+          setQualityCheck({
+            title: sourceQuality.title || 'This source',
+            height: sourceQuality.height || 0,
+            best_quality: sourceQuality.best_quality || 'unknown',
+          });
+          return;
+        }
+      } catch (err) {
+        console.warn('Source quality check failed, continuing with requested 4K setting:', err);
+      } finally {
+        setIsCheckingQuality(false);
+      }
+    }
+
+    submitWithSelectedQuality(videoQuality);
   };
 
   return (
@@ -123,10 +160,10 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
             </div>
             <button
               type="submit"
-              disabled={isLoading || isUploading || !url.trim()}
+              disabled={isLoading || isUploading || !url.trim() || isCheckingQuality}
               className="bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-bold px-8 py-3.5 rounded-xl shadow-lg hover:shadow-purple-500/25 transition duration-200 disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap"
             >
-              {isLoading ? (
+              {isLoading || isCheckingQuality ? (
                 <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
               ) : (
                 <>
@@ -136,6 +173,52 @@ export default function JobForm({ onSubmit, isLoading }: Props) {
               )}
             </button>
           </div>
+
+          {qualityCheck && (
+            <div className="rounded-2xl border border-amber-500/50 bg-amber-950/30 p-4 text-sm text-amber-100">
+              <div className="flex items-start gap-3">
+                <ShieldAlert className="w-5 h-5 text-amber-300 mt-0.5 shrink-0" />
+                <div className="space-y-2">
+                  <div>
+                    <div className="font-bold text-amber-200">4K source check warning</div>
+                    <div>
+                      You requested 4K, but <span className="font-semibold">{qualityCheck.title}</span> is only <span className="font-semibold">{qualityCheck.best_quality}</span> ({qualityCheck.height}px).
+                    </div>
+                  </div>
+                  <div className="text-amber-100/90">
+                    This means the source is not truly 4K, so the app would be upscaling it to 4K instead of downloading a native 2160p source.
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => submitWithSelectedQuality('4k')}
+                      className="bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold px-4 py-2 rounded-lg text-xs"
+                    >
+                      Continue with 4K upscale
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQualityCheck(null);
+                        setVideoQuality('best');
+                        submitWithSelectedQuality('best');
+                      }}
+                      className="bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold px-4 py-2 rounded-lg text-xs border border-zinc-700"
+                    >
+                      Use highest quality YouTube gives
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQualityCheck(null)}
+                      className="bg-transparent text-amber-100 hover:text-white px-2 py-2 rounded-lg text-xs underline underline-offset-4"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {uploadedFileName && (
             <div className="flex items-center gap-2 text-xs text-emerald-400 bg-emerald-950/40 border border-emerald-800/40 px-3 py-2 rounded-xl">

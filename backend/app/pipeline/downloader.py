@@ -1,4 +1,6 @@
 import os
+import errno
+import glob
 import logging
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError, ExtractorError
@@ -101,6 +103,59 @@ def _find_cookie_file() -> str | None:
             return path
     return None
 
+
+def _looks_like_complete_media_file(path: str) -> bool:
+    """Returns True only for obvious valid video containers, so stale/partial files are not reused."""
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return False
+    if size <= 1024:
+        return False
+
+    try:
+        with open(path, "rb") as f:
+            header = f.read(16)
+    except OSError:
+        return False
+
+    return header.startswith(b"\x1A\x45\xDF\xA3") or b"ftyp" in header or header.startswith(b"RIFF")
+
+
+def cleanup_stale_source_downloads(output_dir: str):
+    """Deletes stale yt-dlp partials and obviously truncated source files before a retry or resume."""
+    stale_patterns = [
+        os.path.join(output_dir, "source.*.part"),
+        os.path.join(output_dir, "source.*.mp4.part"),
+        os.path.join(output_dir, "source.*.webm.part"),
+        os.path.join(output_dir, "source.*.mkv.part"),
+        os.path.join(output_dir, "source.*.f248.webm.part"),
+    ]
+    for pattern in stale_patterns:
+        for stale_path in glob.glob(pattern):
+            try:
+                if os.path.isfile(stale_path):
+                    logger.info(f"Removing stale partial download: {stale_path}")
+                    os.remove(stale_path)
+            except OSError as e:
+                logger.warning(f"Could not remove stale partial download {stale_path}: {e}")
+
+    source_mp4 = os.path.join(output_dir, "source.mp4")
+    if os.path.exists(source_mp4) and not _looks_like_complete_media_file(source_mp4):
+        try:
+            logger.warning(f"Removing invalid cached source video: {source_mp4}")
+            os.remove(source_mp4)
+        except OSError as e:
+            logger.warning(f"Could not remove invalid cached source video {source_mp4}: {e}")
+
+
+def _remove_partial_source_downloads(output_dir: str):
+    """Backward-compatible alias for stale source cleanup."""
+    cleanup_stale_source_downloads(output_dir)
+
+
 def download_video(url: str, output_dir: str, job_id: str, cancel_check: callable = None, quality: str = "1080p") -> dict:
     """
     Downloads source video using yt-dlp to output_dir/source.mp4 or copies local video.
@@ -158,6 +213,10 @@ def download_video(url: str, output_dir: str, job_id: str, cancel_check: callabl
         'quiet': True,
         'no_warnings': True,
         'overwrites': True,
+        'continuedl': False,
+        'retries': 5,
+        'fragment_retries': 5,
+        'socket_timeout': 30,
         'extractor_args': {
             'youtube': {
                 'player_client': ['android', 'web'],
@@ -182,6 +241,8 @@ def download_video(url: str, output_dir: str, job_id: str, cancel_check: callabl
     logger.info(f"Downloading video from URL: {url} (cookies: {'enabled' if cookie_path or settings.COOKIES_BROWSER else 'none'})")
 
     try:
+        _remove_partial_source_downloads(output_dir)
+
         with YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=True)
             filename = ydl.prepare_filename(info)
@@ -212,5 +273,10 @@ def download_video(url: str, output_dir: str, job_id: str, cancel_check: callabl
                 "2. Save 'cookies.txt' in the project 'backend/' folder.\n"
                 "3. Click 'Resume from Checkpoint' to continue automatically without losing progress!\n"
                 "(Or use any public non-age-restricted YouTube URL)."
+            ) from e
+        if isinstance(e, OSError) and e.errno == errno.EINVAL:
+            raise RuntimeError(
+                "Unable to download video: Windows rejected the interrupted partial download state. "
+                "Please resume the job; the app will restart the source download without losing later checkpoints."
             ) from e
         raise

@@ -7,7 +7,7 @@ import logging
 from typing import Dict, Any, List, Optional
 from concurrent.futures import ThreadPoolExecutor
 
-from app.pipeline.downloader import download_video
+from app.pipeline.downloader import download_video, cleanup_stale_source_downloads, _looks_like_complete_media_file
 from app.pipeline.transcriber import transcribe_audio
 from app.pipeline.selector import select_clips_with_ai
 from app.pipeline.reframe import compute_smart_reframe_path, get_center_crop
@@ -186,15 +186,22 @@ def process_job_pipeline(job_id: str):
 
         # Step 1: Downloading (Checkpoint check)
         source_path = job.get("_source_path")
-        if not source_path or not os.path.exists(source_path) or os.path.getsize(source_path) == 0:
+        if source_path and os.path.exists(source_path) and not _looks_like_complete_media_file(source_path):
+            logger.warning(f"Job {job_id}: cached source file is invalid or stale at {source_path}; cleaning and re-downloading.")
+            cleanup_stale_source_downloads(output_dir)
+            source_path = None
+            job["_source_path"] = None
+
+        if not source_path or not os.path.exists(source_path) or not _looks_like_complete_media_file(source_path):
             candidate_source = os.path.join(output_dir, "source.mp4")
-            if os.path.exists(candidate_source) and os.path.getsize(candidate_source) > 0:
+            if os.path.exists(candidate_source) and _looks_like_complete_media_file(candidate_source):
                 source_path = candidate_source
                 job["_source_path"] = source_path
                 job["checkpoint_stage"] = "downloading"
                 job["progress"] = "Found cached source video on disk."
                 _save_job_to_disk(job)
             else:
+                cleanup_stale_source_downloads(output_dir)
                 job["status"] = "downloading"
                 job["checkpoint_stage"] = "downloading"
                 job["progress"] = "Downloading source video with yt-dlp..."
