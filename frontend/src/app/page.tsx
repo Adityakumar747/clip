@@ -1,15 +1,17 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import JobForm from '@/components/JobForm';
 import JobProgress from '@/components/JobProgress';
 import ClipStudio from '@/components/ClipStudio';
+import PreRenderReview from '@/components/PreRenderReview';
 import { StudioNavbar, StudioTab } from '@/components/StudioNavbar';
 import { ShortsCreatorForm } from '@/components/ShortsCreator/ShortsCreatorForm';
 import { StoryReviewModal } from '@/components/ShortsCreator/StoryReviewModal';
 import { ShortsPreview } from '@/components/ShortsCreator/ShortsPreview';
 import { PublisherHub } from '@/components/Publisher/PublisherHub';
 import { FeedbackTracker } from '@/components/Analytics/FeedbackTracker';
+import ResultsGallery, { SendToPublisherModal } from '@/components/ResultsGallery';
 
 import { submitClippingJob, fetchJobStatus, cancelJob } from '@/lib/api';
 import { JobParams, JobStatusResponse } from '@/lib/constants';
@@ -18,7 +20,7 @@ import { Scissors, Sparkles, SlidersHorizontal, Activity } from 'lucide-react';
 
 export default function Home() {
   // Studio navigation tab
-  const [activeTab, setActiveTab] = useState<StudioTab>('shorts_creator');
+  const [activeTab, setActiveTab] = useState<StudioTab>('clipping');
 
   // Clipping Studio states (preserved 100%)
   const [jobId, setJobId] = useState<string | null>(null);
@@ -27,13 +29,33 @@ export default function Home() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'progress' | 'studio'>('progress');
   const [pollTrigger, setPollTrigger] = useState(0);
+  const [publisherModalJobId, setPublisherModalJobId] = useState<string | null>(null);
 
   // Shorts Creator states
   const [generatedScriptData, setGeneratedScriptData] = useState<GeneratedScriptResponse | null>(null);
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
   const [renderedResults, setRenderedResults] = useState<RenderedShortResult[]>([]);
 
-  // Poll job status for Clipping Studio
+  // Event listeners for publisher integration
+  useEffect(() => {
+    const handleOpenPublisher = (e: any) => {
+      if (e.detail?.job_id) {
+        setPublisherModalJobId(e.detail.job_id);
+      }
+    };
+    const handleSwitchTab = (e: any) => {
+      if (e.detail?.tab) {
+        setActiveTab(e.detail.tab);
+      }
+    };
+    window.addEventListener('open-send-to-publisher', handleOpenPublisher);
+    window.addEventListener('switch-to-publisher-tab', handleSwitchTab);
+    return () => {
+      window.removeEventListener('open-send-to-publisher', handleOpenPublisher);
+      window.removeEventListener('switch-to-publisher-tab', handleSwitchTab);
+    };
+  }, []);
+
   React.useEffect(() => {
     if (!jobId) return;
 
@@ -46,7 +68,7 @@ export default function Home() {
         if (data.status === 'done') {
           setViewMode('studio');
           return true;
-        } else if (data.status === 'error' || data.status === 'cancelled') {
+        } else if (data.status === 'awaiting_review' || data.status === 'error' || data.status === 'cancelled') {
           return true;
         }
         return false;
@@ -120,12 +142,19 @@ export default function Home() {
   };
 
   return (
-    <main className="min-h-screen bg-zinc-950 text-zinc-100 selection:bg-rose-500 selection:text-white pb-24">
+    <main className="min-h-screen bg-[#FAF9F6] text-[#18181B] selection:bg-stone-900 selection:text-white pb-24">
       {/* Studio Header & Mode Navigation */}
-      <StudioNavbar activeTab={activeTab} onTabChange={setActiveTab} />
+      <StudioNavbar activeTab={activeTab} onTabChange={setActiveTab} lightTheme />
 
       {/* Main Content Area */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-8">
+        {/* Direct Send to Publisher Modal from ClipStudio or global event */}
+        {publisherModalJobId && jobData && jobData.job_id === publisherModalJobId && (
+          <SendToPublisherModal
+            jobData={jobData}
+            onClose={() => setPublisherModalJobId(null)}
+          />
+        )}
         {/* TAB 1: AI VIDEO CLIPPING STUDIO */}
         {activeTab === 'clipping' && (
           <div className="space-y-8">
@@ -136,21 +165,23 @@ export default function Home() {
             )}
 
             {!jobId && (
-              <div className="space-y-8">
-                <div className="text-center max-w-3xl mx-auto space-y-3">
-                  <h2 className="text-3xl sm:text-4xl font-black text-transparent bg-clip-text bg-gradient-to-r from-white via-zinc-200 to-zinc-400 tracking-tight">
-                    Long Video → Up to 80 Viral Vertical Clips
-                  </h2>
-                  <p className="text-sm text-zinc-400">
-                    Extracts high-hook interview & podcast moments with smart face tracking and karaoke subtitles.
-                  </p>
-                </div>
-
+              <div className="pt-2">
                 <JobForm onSubmit={handleClippingSubmit} isLoading={isSubmitting} />
               </div>
             )}
 
-            {jobId && jobData && viewMode === 'progress' && (
+            {jobId && jobData && jobData.status === 'awaiting_review' && (
+              <PreRenderReview
+                jobData={jobData}
+                onRenderStarted={() => {
+                  setViewMode('progress');
+                  setPollTrigger((prev) => prev + 1);
+                }}
+                onCancel={handleCancelAndReset}
+              />
+            )}
+
+            {jobId && jobData && jobData.status !== 'awaiting_review' && viewMode === 'progress' && (
               <JobProgress
                 jobData={jobData}
                 onOpenStudio={() => setViewMode('studio')}
@@ -159,7 +190,7 @@ export default function Home() {
               />
             )}
 
-            {jobId && jobData && (viewMode === 'studio' || jobData.status === 'done') && (
+            {jobId && jobData && jobData.status !== 'awaiting_review' && (viewMode === 'studio' || jobData.status === 'done') && (
               <ClipStudio
                 jobData={jobData}
                 onReset={handleClippingReset}

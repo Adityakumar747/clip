@@ -1,9 +1,11 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Download, Calendar, CheckCircle2, Play, Sparkles, Send, Globe } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Download, Calendar, CheckCircle2, Play, Sparkles, Send, Globe, Scissors } from 'lucide-react';
 import { API_BASE_URL } from '@/lib/constants';
 import { RenderedShortResult, scheduleBulkUpload } from '@/lib/shortsApi';
+import VideoTimelineEditorModal from '@/components/VideoTimelineEditorModal';
+import { VideoEditRenderResult } from '@/lib/studioApi';
 
 interface ShortsPreviewProps {
   results: RenderedShortResult[];
@@ -12,9 +14,15 @@ interface ShortsPreviewProps {
 }
 
 export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPreviewProps) {
+  const [items, setItems] = useState<RenderedShortResult[]>(results);
+  const [editingVideoId, setEditingVideoId] = useState<string | null>(null);
   const [scheduledIds, setScheduledIds] = useState<string[]>([]);
   const [isScheduling, setIsScheduling] = useState(false);
   const [scheduleSuccess, setScheduleSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    setItems(results);
+  }, [results]);
 
   const handleScheduleVideo = async (video: RenderedShortResult) => {
     setIsScheduling(true);
@@ -32,10 +40,10 @@ export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPrevi
   const handleScheduleAll = async () => {
     setIsScheduling(true);
     try {
-      const allIds = results.map((r) => r.video_id);
+      const allIds = items.map((r) => r.video_id);
       await scheduleBulkUpload(allIds, 'youtube', undefined, 'unlisted', 'daily_10pm');
       setScheduledIds(allIds);
-      setScheduleSuccess(`Queued all ${results.length} videos for scheduled bulk release!`);
+      setScheduleSuccess(`Queued all ${items.length} videos for scheduled bulk release!`);
     } catch (err: any) {
       alert(err.message || 'Failed to schedule all');
     } finally {
@@ -45,6 +53,27 @@ export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPrevi
 
   return (
     <div className="w-full max-w-5xl mx-auto space-y-6">
+      <VideoTimelineEditorModal
+        isOpen={Boolean(editingVideoId)}
+        onClose={() => setEditingVideoId(null)}
+        target={editingVideoId ? { kind: 'video', videoId: editingVideoId } : null}
+        onSaved={res => {
+          const edited = res as VideoEditRenderResult;
+          setItems(prev =>
+            prev.map(v =>
+              v.video_id === edited.video_id
+                ? {
+                    ...v,
+                    title: edited.title,
+                    hook_text: edited.hook_text,
+                    duration: edited.duration,
+                    video_url: edited.video_url,
+                  }
+                : v
+            )
+          );
+        }}
+      />
       {/* Top Banner */}
       <div className="bg-zinc-900/90 border border-zinc-800 rounded-3xl p-6 flex flex-col md:flex-row items-center justify-between gap-4 backdrop-blur-xl">
         <div className="flex items-center gap-3">
@@ -68,7 +97,7 @@ export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPrevi
           </button>
           <button
             onClick={handleScheduleAll}
-            disabled={isScheduling || scheduledIds.length === results.length}
+            disabled={isScheduling || scheduledIds.length === items.length}
             className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-500/20 hover:opacity-95 transition-all flex items-center gap-2 disabled:opacity-50"
           >
             <Calendar className="w-3.5 h-3.5" />
@@ -91,7 +120,7 @@ export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPrevi
 
       {/* Videos Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {results.map((video) => {
+        {items.map((video) => {
           const isScheduled = scheduledIds.includes(video.video_id);
           const fullVideoUrl = `${API_BASE_URL}${video.video_url}`;
 
@@ -136,6 +165,16 @@ export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPrevi
                 </h4>
 
                 <div className="flex items-center gap-2 pt-2 border-t border-zinc-800/80">
+                  <button
+                    type="button"
+                    onClick={() => setEditingVideoId(video.video_id)}
+                    className="py-2 px-3 rounded-xl bg-zinc-800 hover:bg-amber-600/20 text-amber-300 border border-amber-500/40 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                    title="Trim, cut middle sections, or customize captions & filters"
+                  >
+                    <Scissors className="w-3.5 h-3.5" />
+                    <span>Edit</span>
+                  </button>
+
                   <a
                     href={fullVideoUrl}
                     download={video.filename}

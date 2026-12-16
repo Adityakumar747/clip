@@ -17,19 +17,22 @@ def render_story_short(
     word_timestamps: list,
     hook_text: str,
     output_filename: Optional[str] = None,
-    sfx_type: str = "whoosh",          # "whoosh", "pop", "hit", "none"
+    sfx_type: str = "whoosh",          # "whoosh", "pop", "hit", "boom", "swoosh", "punch", "bell", "glitch", "riser", "suspense", "none"
+    entry_effect: str = "fade",        # "fade", "flash", "glitch_flash", "none"
     fade_transition: bool = True,
     music_preset: str = "suspense",    # "suspense", "upbeat", "dark_mystery", "cinematic", "none"
     music_volume: float = 0.12,
     custom_subtitle_style: Optional[Dict[str, Any]] = None,
-    color_filter: str = "none"
+    color_filter: str = "none",
+    end_card_thumbnail: Optional[str] = None,
+    end_card_duration: float = 5.0,
 ) -> Dict[str, Any]:
     """
     Renders a complete, viral-ready 9:16 vertical Short/Reel:
     - 9:16 dynamic vertical crop (1080x1920)
     - Video duration matched to speech audio
-    - Opening fade-in / fade-out
-    - Whoosh or Pop sound effect at opening
+    - Opening entry effect: Fade, Flash, Glitch Flash
+    - Synthesized SFX at opening: Whoosh, Pop, Boom, Hit, Swoosh, Punch, Bell, Glitch, Riser, Suspense
     - Ducked background music + clear voiceover
     - Customized karaoke ASS subtitles
     """
@@ -75,14 +78,23 @@ def render_story_short(
         chunk_size=sub_style.get("chunk_size", 3)
     )
 
-    # 3. Prepare visual filter chain (9:16 vertical crop + optional fade + ASS subtitle)
+    # 3. Prepare visual filter chain (9:16 vertical crop + entry effect + ASS subtitle)
     v_filters = []
     # Crop to 1080:1920
     v_filters.append("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920")
 
-    # Optional fade-in / fade-out
-    if fade_transition:
-        v_filters.append(f"fade=t=in:st=0:d=0.45,fade=t=out:st={max(1.0, total_duration - 0.45):.2f}:d=0.45")
+    # Entry and exit transitions
+    eff = (entry_effect or "fade").lower()
+    out_start = max(1.0, total_duration - 0.45)
+    if eff == "flash":
+        # Viral intense white flash entry
+        v_filters.append(f"fade=t=in:st=0:d=0.22:color=white,fade=t=out:st={out_start:.2f}:d=0.45:color=black")
+    elif eff == "glitch_flash":
+        # Quick double flash effect
+        v_filters.append(f"fade=t=in:st=0:d=0.14:color=white,fade=t=out:st={out_start:.2f}:d=0.35:color=black")
+    elif eff == "fade" or fade_transition:
+        # Classic smooth black fade
+        v_filters.append(f"fade=t=in:st=0:d=0.42:color=black,fade=t=out:st={out_start:.2f}:d=0.45:color=black")
 
     # Optional color filter
     if color_filter == "vibrant":
@@ -157,6 +169,21 @@ def render_story_short(
     if proc.returncode != 0:
         logger.error(f"FFmpeg error: {proc.stderr}")
         raise RuntimeError(f"FFmpeg render failed: {proc.stderr[-350:]}")
+
+    if end_card_thumbnail and os.path.exists(end_card_thumbnail):
+        try:
+            from app.pipeline.end_card import apply_end_card_promo
+            apply_end_card_promo(
+                output_path,
+                end_card_thumbnail,
+                promo_duration=float(end_card_duration or 5.0),
+                canvas_w=1080,
+                canvas_h=1920,
+                encoder_preset="veryfast",
+                crf="21",
+            )
+        except Exception as ec_err:
+            logger.warning(f"Shorts end-card promo skipped due to error: {ec_err}")
 
     return {
         "video_path": os.path.abspath(output_path),

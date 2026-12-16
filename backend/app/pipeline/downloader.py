@@ -8,6 +8,23 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+# Platforms supported via yt-dlp (expanded list)
+SUPPORTED_PLATFORMS = [
+    "youtube.com", "youtu.be",
+    "tiktok.com",
+    "instagram.com",
+    "kuaishou.com", "ks.com",
+    "twitter.com", "x.com",
+    "facebook.com", "fb.watch",
+    "reddit.com",
+    "vimeo.com",
+    "dailymotion.com",
+    "twitch.tv",
+    "bilibili.com",
+    "xiaohongshu.com",
+]
+
+
 def _quality_label_for_height(height: int) -> str:
     if height >= 2160:
         return "4k"
@@ -18,10 +35,33 @@ def _quality_label_for_height(height: int) -> str:
     return f"{height}p" if height > 0 else "unknown"
 
 
+def detect_platform(url: str) -> str:
+    """Detects platform from URL for logging/info purposes."""
+    url_lower = url.lower()
+    if "tiktok.com" in url_lower:
+        return "tiktok"
+    elif "instagram.com" in url_lower:
+        return "instagram"
+    elif "kuaishou.com" in url_lower or "ks.com" in url_lower:
+        return "kuaishou"
+    elif "youtube.com" in url_lower or "youtu.be" in url_lower:
+        return "youtube"
+    elif "twitter.com" in url_lower or "x.com" in url_lower:
+        return "twitter"
+    elif "facebook.com" in url_lower or "fb.watch" in url_lower:
+        return "facebook"
+    elif "reddit.com" in url_lower:
+        return "reddit"
+    elif "bilibili.com" in url_lower:
+        return "bilibili"
+    return "unknown"
+
+
 def inspect_source_quality(url: str) -> dict:
     """
     Checks the best available source resolution without downloading the full video.
     Local files are probed with OpenCV; URLs are inspected through yt-dlp metadata.
+    Supports YouTube, TikTok, Instagram, Kuaishou, Twitter, Facebook, and 1000+ sites.
     """
     if os.path.isfile(url):
         width = 0
@@ -40,6 +80,7 @@ def inspect_source_quality(url: str) -> dict:
             pass
         return {
             "source_type": "local",
+            "platform": "local",
             "title": os.path.splitext(os.path.basename(url))[0],
             "width": width,
             "height": height,
@@ -48,22 +89,8 @@ def inspect_source_quality(url: str) -> dict:
             "is_true_4k": height >= 2160,
         }
 
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "web"],
-            }
-        },
-    }
-
-    cookie_path = _find_cookie_file()
-    if cookie_path:
-        ydl_opts["cookiefile"] = cookie_path
-    elif settings.COOKIES_BROWSER:
-        ydl_opts["cookiesfrombrowser"] = (settings.COOKIES_BROWSER,)
+    platform = detect_platform(url)
+    ydl_opts = _build_ydl_inspect_opts(url, platform)
 
     with YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -79,6 +106,7 @@ def inspect_source_quality(url: str) -> dict:
 
     return {
         "source_type": "url",
+        "platform": platform,
         "title": info.get("title", "Video"),
         "width": width,
         "height": height,
@@ -86,6 +114,43 @@ def inspect_source_quality(url: str) -> dict:
         "best_quality": _quality_label_for_height(height),
         "is_true_4k": height >= 2160,
     }
+
+
+def _build_ydl_inspect_opts(url: str, platform: str) -> dict:
+    """Builds yt-dlp options tailored per platform for metadata inspection."""
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+    }
+
+    if platform == "youtube":
+        opts["extractor_args"] = {
+            "youtube": {"player_client": ["android", "web"]}
+        }
+    elif platform == "tiktok":
+        opts["http_headers"] = {
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15",
+            "Referer": "https://www.tiktok.com/",
+        }
+    elif platform == "instagram":
+        opts["http_headers"] = {
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15",
+            "Referer": "https://www.instagram.com/",
+        }
+    elif platform == "kuaishou":
+        opts["http_headers"] = {
+            "User-Agent": "Mozilla/5.0 (Linux; Android 12; SM-S901B) AppleWebKit/537.36",
+            "Referer": "https://www.kuaishou.com/",
+        }
+
+    cookie_path = _find_cookie_file()
+    if cookie_path:
+        opts["cookiefile"] = cookie_path
+    elif settings.COOKIES_BROWSER:
+        opts["cookiesfrombrowser"] = (settings.COOKIES_BROWSER,)
+
+    return opts
 
 
 def _find_cookie_file() -> str | None:
@@ -156,11 +221,71 @@ def _remove_partial_source_downloads(output_dir: str):
     cleanup_stale_source_downloads(output_dir)
 
 
+def _build_ydl_download_opts(url: str, platform: str, format_selector: str, output_template: str, cancel_check=None) -> dict:
+    """Builds yt-dlp download options optimized per platform."""
+
+    opts = {
+        'format': format_selector,
+        'outtmpl': output_template,
+        'quiet': True,
+        'no_warnings': True,
+        'overwrites': True,
+        'continuedl': False,
+        'retries': 5,
+        'fragment_retries': 5,
+        'socket_timeout': 30,
+        'merge_output_format': 'mp4',
+        'postprocessors': [{
+            'key': 'FFmpegVideoConvertor',
+            'preferedformat': 'mp4',
+        }],
+    }
+
+    # Platform-specific settings
+    if platform == "youtube":
+        opts['extractor_args'] = {
+            'youtube': {'player_client': ['android', 'web']}
+        }
+    elif platform == "tiktok":
+        opts['http_headers'] = {
+            'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15',
+            'Referer': 'https://www.tiktok.com/',
+        }
+        # TikTok watermark removal attempt
+        opts['postprocessors'].append({'key': 'FFmpegMetadataPP'})
+    elif platform == "instagram":
+        opts['http_headers'] = {
+            'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15',
+            'Referer': 'https://www.instagram.com/',
+        }
+    elif platform == "kuaishou":
+        opts['http_headers'] = {
+            'User-Agent': 'Mozilla/5.0 (Linux; Android 12; SM-S901B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/109.0.0.0 Mobile Safari/537.36',
+            'Referer': 'https://www.kuaishou.com/',
+            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        }
+
+    # Cancellation hook
+    if cancel_check:
+        def _progress_hook(d):
+            if cancel_check():
+                raise RuntimeError("Download aborted: Job was cancelled by user.")
+        opts['progress_hooks'] = [_progress_hook]
+
+    # Cookie auto-attach
+    cookie_path = _find_cookie_file()
+    if cookie_path:
+        opts['cookiefile'] = cookie_path
+    elif settings.COOKIES_BROWSER:
+        opts['cookiesfrombrowser'] = (settings.COOKIES_BROWSER,)
+
+    return opts
+
+
 def download_video(url: str, output_dir: str, job_id: str, cancel_check: callable = None, quality: str = "1080p") -> dict:
     """
     Downloads source video using yt-dlp to output_dir/source.mp4 or copies local video.
-    Supports cookie files, custom resolution/quality selection (4K, 1080p, 720p, best),
-    multiple extractor clients, and live cancellation hooks.
+    Supports YouTube, TikTok, Instagram, Kuaishou, Twitter, Facebook, Reddit, 1000+ sites.
     Returns metadata dict (title, duration, path).
     """
     if cancel_check and cancel_check():
@@ -196,9 +321,16 @@ def download_video(url: str, output_dir: str, job_id: str, cancel_check: callabl
             "id": job_id
         }
 
-    # Format selector based on user chosen quality
+    platform = detect_platform(url)
+    logger.info(f"Downloading from platform: {platform} | URL: {url}")
+
+    # Format selector based on quality and platform
     q_clean = (quality or "1080p").lower().strip()
-    if q_clean in ("4k", "2160p", "uhd"):
+
+    # For short-form video platforms (TikTok, Instagram, Kuaishou), always grab best available
+    if platform in ("tiktok", "instagram", "kuaishou", "twitter", "reddit"):
+        format_selector = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best'
+    elif q_clean in ("4k", "2160p", "uhd"):
         format_selector = 'bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=2160]+bestaudio/best[height<=2160]/best'
     elif q_clean in ("720p", "hd"):
         format_selector = 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best'
@@ -207,38 +339,9 @@ def download_video(url: str, output_dir: str, job_id: str, cancel_check: callabl
     else:  # Default 1080p (Full HD)
         format_selector = 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best'
 
-    ydl_opts = {
-        'format': format_selector,
-        'outtmpl': output_template,
-        'quiet': True,
-        'no_warnings': True,
-        'overwrites': True,
-        'continuedl': False,
-        'retries': 5,
-        'fragment_retries': 5,
-        'socket_timeout': 30,
-        'extractor_args': {
-            'youtube': {
-                'player_client': ['android', 'web'],
-            }
-        },
-    }
+    ydl_opts = _build_ydl_download_opts(url, platform, format_selector, output_template, cancel_check)
 
-    # Add cancellation hook during download stream
-    if cancel_check:
-        def _progress_hook(d):
-            if cancel_check():
-                raise RuntimeError("Download aborted: Job was cancelled by user.")
-        ydl_opts['progress_hooks'] = [_progress_hook]
-
-    # Auto-attach cookies file if found
-    cookie_path = _find_cookie_file()
-    if cookie_path:
-        ydl_opts['cookiefile'] = cookie_path
-    elif settings.COOKIES_BROWSER:
-        ydl_opts['cookiesfrombrowser'] = (settings.COOKIES_BROWSER,)
-
-    logger.info(f"Downloading video from URL: {url} (cookies: {'enabled' if cookie_path or settings.COOKIES_BROWSER else 'none'})")
+    logger.info(f"Downloading video (platform={platform}, quality={quality}, cookies={'enabled' if ydl_opts.get('cookiefile') or ydl_opts.get('cookiesfrombrowser') else 'none'})")
 
     try:
         _remove_partial_source_downloads(output_dir)
@@ -249,21 +352,31 @@ def download_video(url: str, output_dir: str, job_id: str, cancel_check: callabl
             
             # Ensure mp4 extension / fallback check
             if not os.path.exists(filename):
-                # check if converted or named slightly differently
                 base = os.path.splitext(filename)[0]
                 for ext in ['.mp4', '.mkv', '.webm']:
                     if os.path.exists(base + ext):
                         filename = base + ext
                         break
 
+            # Fallback: search for any source.* file in output_dir
+            if not os.path.exists(filename):
+                for ext in ['.mp4', '.mkv', '.webm', '.mov']:
+                    candidate = os.path.join(output_dir, f"source{ext}")
+                    if os.path.exists(candidate):
+                        filename = candidate
+                        break
+
             return {
                 "title": info.get("title", "Video"),
                 "duration": info.get("duration", 0),
                 "filepath": filename,
-                "id": info.get("id", job_id)
+                "id": info.get("id", job_id),
+                "platform": platform,
             }
     except (DownloadError, ExtractorError, Exception) as e:
         err_msg = str(e)
+
+        # YouTube age gate
         if "Sign in to confirm your age" in err_msg or "inappropriate for some users" in err_msg or "confirm your age" in err_msg.lower():
             logger.error(f"YouTube age gate encountered for URL {url}")
             raise RuntimeError(
@@ -274,6 +387,21 @@ def download_video(url: str, output_dir: str, job_id: str, cancel_check: callabl
                 "3. Click 'Resume from Checkpoint' to continue automatically without losing progress!\n"
                 "(Or use any public non-age-restricted YouTube URL)."
             ) from e
+
+        # TikTok/Instagram login required
+        if "login" in err_msg.lower() and platform in ("tiktok", "instagram"):
+            raise RuntimeError(
+                f"{platform.title()} requires login for this video. "
+                "Export your browser cookies as 'cookies.txt' and place it in the backend/ folder."
+            ) from e
+
+        # Kuaishou region block
+        if platform == "kuaishou" and ("403" in err_msg or "forbidden" in err_msg.lower()):
+            raise RuntimeError(
+                "Kuaishou video download failed (403). This video may be region-locked or require a Chinese IP/proxy. "
+                "Try using cookies.txt exported from your Kuaishou account."
+            ) from e
+
         if isinstance(e, OSError) and e.errno == errno.EINVAL:
             raise RuntimeError(
                 "Unable to download video: Windows rejected the interrupted partial download state. "

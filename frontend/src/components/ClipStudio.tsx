@@ -23,7 +23,10 @@ import {
   Activity,
   Film,
   Gauge,
+  Scissors,
+  Send,
 } from 'lucide-react';
+import VideoTimelineEditorModal from '@/components/VideoTimelineEditorModal';
 
 import {
   ClipMeta,
@@ -128,6 +131,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState<PlaybackSpeed>(1);
+  const [timelineEditorOpen, setTimelineEditorOpen] = useState(false);
 
   // Sync clips when jobData changes externally
   useEffect(() => {
@@ -340,6 +344,32 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
 
   return (
     <div className="min-h-screen">
+      <VideoTimelineEditorModal
+        isOpen={timelineEditorOpen}
+        onClose={() => setTimelineEditorOpen(false)}
+        target={
+          activeClip
+            ? {
+                kind: 'clip',
+                jobId: jobData.job_id,
+                clipIndex: activeClip.clip_index ?? (safeIndex + 1),
+              }
+            : null
+        }
+        onSaved={updated => {
+          const updatedClip = updated as ClipMeta;
+          const next = clips.map((c, idx) => (idx === safeIndex ? updatedClip : c));
+          setClips(next);
+          onJobRefresh({ ...jobData, clips: next });
+          setTimeout(() => {
+            if (videoRef.current) {
+              videoRef.current.load();
+              videoRef.current.play().catch(() => {});
+              setPlaying(true);
+            }
+          }, 150);
+        }}
+      />
       {/* ── Top Bar ── */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
@@ -590,14 +620,23 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
               </div>
             )}
 
-            {/* Download */}
-            <a
-              href={clipVideoUrl(activeClip)}
-              download={`clip_${activeClip.clip_index ?? safeIndex + 1}.mp4`}
-              className="flex items-center justify-center gap-2 w-full text-sm font-semibold bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white rounded-xl px-4 py-3 transition-all hover:shadow-lg hover:shadow-purple-500/20"
-            >
-              <Download className="w-4 h-4" /> Download This Clip
-            </a>
+            {/* Action row: Timeline Editor + Download */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setTimelineEditorOpen(true)}
+                className="flex items-center justify-center gap-2 w-full text-sm font-bold bg-zinc-800 hover:bg-amber-600/20 text-amber-300 hover:text-amber-200 border border-amber-500/40 rounded-xl px-4 py-3 transition-all"
+              >
+                <Scissors className="w-4 h-4" /> Edit in Timeline
+              </button>
+              <a
+                href={clipVideoUrl(activeClip)}
+                download={`clip_${activeClip.clip_index ?? safeIndex + 1}.mp4`}
+                className="flex items-center justify-center gap-2 w-full text-sm font-semibold bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white rounded-xl px-4 py-3 transition-all hover:shadow-lg hover:shadow-purple-500/20"
+              >
+                <Download className="w-4 h-4" /> Download This Clip
+              </a>
+            </div>
           </div>
 
           {/* ── Clip Thumbnail Rail ── */}
@@ -865,6 +904,17 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
               }
             </button>
           </div>
+
+          {/* ── Send to Publisher ── */}
+          <button
+            onClick={() => {
+              // Dispatch custom event to open Send to Publisher from ResultsGallery if accessible
+              window.dispatchEvent(new CustomEvent('open-send-to-publisher', { detail: { job_id: jobData.job_id } }));
+            }}
+            className="flex items-center justify-center gap-2 w-full text-sm font-bold bg-gradient-to-r from-purple-700 to-indigo-700 hover:from-purple-600 hover:to-indigo-600 text-white rounded-xl px-4 py-3 transition-all hover:shadow-lg hover:shadow-purple-500/20"
+          >
+            <Send className="w-4 h-4" /> Send to Publisher
+          </button>
 
           {/* ── Zip Download ── */}
           {jobData.zip_download_url && (

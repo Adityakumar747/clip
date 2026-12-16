@@ -130,6 +130,30 @@ def list_channels() -> List[Dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def update_channel(channel_id: str, name: Optional[str] = None, niche: Optional[str] = None, target_audience: Optional[str] = None, credentials: Optional[Dict[str, Any]] = None):
+    conn = get_db_connection()
+    updates = []
+    params = []
+    if name is not None:
+        updates.append("name = ?")
+        params.append(name)
+    if niche is not None:
+        updates.append("niche = ?")
+        params.append(niche)
+    if target_audience is not None:
+        updates.append("target_audience = ?")
+        params.append(target_audience)
+    if credentials is not None:
+        updates.append("credentials_json = ?")
+        params.append(json.dumps(credentials) if isinstance(credentials, dict) else str(credentials))
+
+    if updates:
+        params.append(channel_id)
+        conn.execute(f"UPDATE channels SET {', '.join(updates)} WHERE id = ?", params)
+        conn.commit()
+    conn.close()
+
+
 def save_shorts_project(title: str, niche: str, source_url: Optional[str], source_path: Optional[str], visual_summary: str, english_script: str, hindi_script: str) -> str:
     proj_id = f"proj_{uuid.uuid4().hex[:8]}"
     conn = get_db_connection()
@@ -169,6 +193,42 @@ def list_rendered_videos(limit: int = 50) -> List[Dict[str, Any]]:
     rows = conn.execute("SELECT * FROM rendered_videos ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+def get_rendered_video(video_id: str) -> Optional[Dict[str, Any]]:
+    conn = get_db_connection()
+    row = conn.execute("SELECT * FROM rendered_videos WHERE id = ?", (video_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def update_rendered_video(
+    video_id: str,
+    title: Optional[str] = None,
+    hook_text: Optional[str] = None,
+    duration: Optional[float] = None,
+    settings: Optional[Dict[str, Any]] = None,
+):
+    conn = get_db_connection()
+    updates = []
+    params = []
+    if title is not None:
+        updates.append("title = ?")
+        params.append(title)
+    if hook_text is not None:
+        updates.append("hook_text = ?")
+        params.append(hook_text)
+    if duration is not None:
+        updates.append("duration = ?")
+        params.append(duration)
+    if settings is not None:
+        updates.append("custom_settings_json = ?")
+        params.append(json.dumps(settings))
+    if updates:
+        params.append(video_id)
+        conn.execute(f"UPDATE rendered_videos SET {', '.join(updates)} WHERE id = ?", params)
+        conn.commit()
+    conn.close()
 
 
 def add_to_publish_queue(video_id: str, platform: str, channel_id: Optional[str] = None, privacy: str = "unlisted", scheduled_time: Optional[str] = None) -> str:

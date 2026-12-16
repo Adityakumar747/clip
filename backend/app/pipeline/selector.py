@@ -7,8 +7,19 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-def build_selection_prompt(transcript_str: str, requested_count: int, min_len: int, max_len: int, max_chars: int = 50000) -> str:
+def build_selection_prompt(
+    transcript_str: str,
+    requested_count: int,
+    min_len: int,
+    max_len: int,
+    max_chars: int = 50000,
+    energy_peaks: Optional[List[float]] = None,
+) -> str:
     transcript_snippet = transcript_str[:max_chars] if max_chars else transcript_str
+    peaks_hint = ""
+    if energy_peaks:
+        peaks_str = ", ".join(f"{p}s" for p in energy_peaks[:15])
+        peaks_hint = f"\nAUDIO EXCITEMENT PEAKS (high-energy speaker emphasis/laughter around): {peaks_str}\nPrioritize clips containing or starting near strong hooks and high-energy moments.\n"
     return f"""
 You are an elite, multi-million follower YouTube Shorts & TikTok viral strategist, viral meme master, and high-CTR copywriter.
 Your goal is to extract the HIGHEST-VIRALITY vertical short clips (9:16 format) from this timestamped transcript and write INSANELY CATCHY, high-CTR viral titles.
@@ -32,9 +43,9 @@ CRITICAL RULES FOR VIRAL TITLES & HOOKS:
 6. PUNCHY HOOK OVERLAY: 2-5 words in ALL-CAPS for the on-screen opening hook (e.g., "NEVER DO THIS", "THE BRUTAL TRUTH", "STOP SCROLLING").
 7. CLIP COUNT: Extract up to {requested_count} distinct clips. Focus on high standalone interest moments scoring >= 6/10.
 8. STANDALONE CONTEXT: Every clip must make 100% sense on its own from start to finish.
-9. DURATION: Between {min_len} and {max_len} seconds.
+9. DURATION: Between {min_len} and {max_len} seconds. Start strictly on the FIRST word of a strong hook/question/claim (never mid-sentence) and end cleanly on a complete payoff/punchline.
 10. MASTER REEL: Flag the absolute best clip as `is_master_reel: true`.
-
+{peaks_hint}
 Transcript:
 {transcript_snippet}
 
@@ -180,18 +191,19 @@ def parse_and_validate_clips(raw_json_str: str, requested_count: int, min_len: i
 
     return result
 
-def _chunk_segments(segments: list, max_chars_per_chunk: int = 15000, max_duration_per_chunk: float = 900.0) -> List[Dict[str, Any]]:
+def _chunk_segments(
+    segments: list,
+    max_chars_per_chunk: int = 16000,
+    max_duration_per_chunk: float = 720.0,
+    overlap_seconds: float = 60.0,
+) -> List[Dict[str, Any]]:
     """
-    Splits transcript segments into balanced, contextual chunks for multi-pass selection.
-    Returns a list of dicts with:
-      - 'segments': list of segment dicts
-      - 'start': float (start time in seconds)
-      - 'end': float (end time in seconds)
-      - 'text': concatenated transcript string with timestamps
+    Splits transcript segments into balanced, overlapping contextual chunks for multi-pass selection
+    so viral stories crossing chunk boundaries are never missed.
     """
     if not segments:
         return []
-        
+
     chunks = []
     current_chunk = []
     current_len = 0
@@ -200,19 +212,22 @@ def _chunk_segments(segments: list, max_chars_per_chunk: int = 15000, max_durati
     for s in segments:
         text_len = len(f"[{s['start']}s - {s['end']}s] {s['text']}\n")
         chunk_duration = s["end"] - chunk_start
-        
-        # Split when character budget or duration threshold (e.g. 15 mins) is exceeded
+
         if current_chunk and (current_len + text_len > max_chars_per_chunk or chunk_duration > max_duration_per_chunk):
             formatted_text = "\n".join([f"[{item['start']}s - {item['end']}s] {item['text']}" for item in current_chunk])
+            chunk_end = current_chunk[-1]["end"]
             chunks.append({
                 "segments": current_chunk,
                 "start": chunk_start,
-                "end": current_chunk[-1]["end"],
-                "text": formatted_text
+                "end": chunk_end,
+                "text": formatted_text,
             })
-            current_chunk = [s]
-            current_len = text_len
-            chunk_start = s["start"]
+            # Carry over last `overlap_seconds` into next chunk to protect boundary stories
+            overlap_cutoff = max(chunk_start + 1.0, chunk_end - overlap_seconds)
+            carried = [item for item in current_chunk if item["end"] >= overlap_cutoff]
+            current_chunk = carried + [s]
+            current_len = sum(len(f"[{item['start']}s - {item['end']}s] {item['text']}\n") for item in current_chunk)
+            chunk_start = current_chunk[0]["start"]
         else:
             current_chunk.append(s)
             current_len += text_len
@@ -223,10 +238,33 @@ def _chunk_segments(segments: list, max_chars_per_chunk: int = 15000, max_durati
             "segments": current_chunk,
             "start": chunk_start,
             "end": current_chunk[-1]["end"],
-            "text": formatted_text
+            "text": formatted_text,
         })
-        
+
     return chunks
+
+
+def snap_clips_to_word_boundaries(clips: List[Dict[str, Any]], segments: list, tolerance: float = 1.3) -> List[Dict[str, Any]]:
+    """
+    Snaps AI-chosen clip start/end timestamps to the nearest clean Whisper segment boundary
+    within `tolerance` seconds so clips never chop mid-word.
+    """
+    if not clips or not segments:
+        return clips
+
+    starts = [float(s["start"]) for s in segments]
+    ends = [float(s["end"]) for s in segments]
+
+    for c in clips:
+        raw_s = float(c["start"])
+        raw_e = float(c["end"])
+        best_s = min(starts, key=lambda x: abs(x - raw_s))
+        best_e = min(ends, key=lambda x: abs(x - raw_e))
+        if abs(best_s - raw_s) <= tolerance and best_s < raw_e - 3.0:
+            c["start"] = round(max(0.0, best_s - 0.12), 2)
+        if abs(best_e - raw_e) <= tolerance and best_e > c["start"] + 3.0:
+            c["end"] = round(best_e + 0.15, 2)
+    return clips
 
 
 def _format_time_str(seconds: float) -> str:
@@ -265,7 +303,8 @@ def _query_gemini_for_chunk(
     min_len: int,
     max_len: int,
     min_score_threshold: float,
-    model_name: str = "gemini-2.5-flash"
+    model_name: str = "gemini-2.5-flash",
+    energy_peaks: Optional[List[float]] = None,
 ) -> List[Dict[str, Any]]:
     """Performs single chunk query to Gemini API."""
     if not settings.GEMINI_API_KEY:
@@ -275,7 +314,9 @@ def _query_gemini_for_chunk(
     from google.genai import types
 
     client = genai.Client(api_key=settings.GEMINI_API_KEY)
-    prompt = build_selection_prompt(transcript_str, clips_to_find, min_len, max_len, max_chars=80000)
+    prompt = build_selection_prompt(
+        transcript_str, clips_to_find, min_len, max_len, max_chars=80000, energy_peaks=energy_peaks
+    )
     
     models_to_try = [model_name, "gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
     unique_models = list(dict.fromkeys([m for m in models_to_try if m]))
@@ -313,7 +354,8 @@ def _query_groq_for_chunk(
     min_len: int,
     max_len: int,
     min_score_threshold: float,
-    model_name: str = "openai/gpt-oss-120b"
+    model_name: str = "openai/gpt-oss-120b",
+    energy_peaks: Optional[List[float]] = None,
 ) -> List[Dict[str, Any]]:
     """Performs single chunk query to Groq API."""
     if not settings.GROQ_API_KEY:
@@ -321,7 +363,9 @@ def _query_groq_for_chunk(
 
     from groq import Groq
     client = Groq(api_key=settings.GROQ_API_KEY)
-    prompt = build_selection_prompt(transcript_str, clips_to_find, min_len, max_len, max_chars=14000)
+    prompt = build_selection_prompt(
+        transcript_str, clips_to_find, min_len, max_len, max_chars=24000, energy_peaks=energy_peaks
+    )
 
     models_to_try = [
         model_name,
@@ -368,6 +412,7 @@ def select_clips_with_ai(
     checkpoint_dir: Optional[str] = None,
     on_chunk_progress: Optional[Any] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    energy_peaks: Optional[List[float]] = None,
 ) -> list:
     """
     Unified AI clip selector with part-by-part chunking, multi-provider fallback,
@@ -411,19 +456,20 @@ def select_clips_with_ai(
         if on_chunk_progress:
             on_chunk_progress(idx + 1, total_chunks, f"Analyzing Part {idx + 1}/{total_chunks} ({time_range_str}) with AI...")
 
+        chunk_peaks = [p for p in (energy_peaks or []) if chunk["start"] <= p <= chunk["end"]]
         chunk_clips = []
         # Attempt primary provider with fallback
         if provider_clean in ("gemini", "google"):
             # Try Gemini first
             try:
                 chunk_clips = _query_gemini_for_chunk(
-                    chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold, model_name or "gemini-2.5-flash"
+                    chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold, model_name or "gemini-2.5-flash", energy_peaks=chunk_peaks
                 )
             except Exception as ge:
                 logger.warning(f"Chunk {idx + 1} Gemini query failed ({ge}). Trying Groq fallback...")
                 try:
                     chunk_clips = _query_groq_for_chunk(
-                        chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold
+                        chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold, energy_peaks=chunk_peaks
                     )
                 except Exception as groq_e:
                     logger.error(f"Chunk {idx + 1} Groq fallback also failed: {groq_e}")
@@ -431,25 +477,25 @@ def select_clips_with_ai(
             # Try Groq first
             try:
                 chunk_clips = _query_groq_for_chunk(
-                    chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold, model_name or "openai/gpt-oss-120b"
+                    chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold, model_name or "openai/gpt-oss-120b", energy_peaks=chunk_peaks
                 )
             except Exception as groq_e:
                 logger.warning(f"Chunk {idx + 1} Groq query failed ({groq_e}). Trying Gemini fallback...")
                 try:
                     chunk_clips = _query_gemini_for_chunk(
-                        chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold
+                        chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold, energy_peaks=chunk_peaks
                     )
                 except Exception as ge:
                     logger.error(f"Chunk {idx + 1} Gemini fallback also failed: {ge}")
         else: # "auto"
             try:
                 chunk_clips = _query_groq_for_chunk(
-                    chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold
+                    chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold, energy_peaks=chunk_peaks
                 )
             except Exception:
                 try:
                     chunk_clips = _query_gemini_for_chunk(
-                        chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold
+                        chunk["text"], clips_per_chunk, min_len, max_len, min_score_threshold, energy_peaks=chunk_peaks
                     )
                 except Exception:
                     pass
@@ -494,6 +540,7 @@ def select_clips_with_ai(
             deduped.append(clip)
 
     final_clips = deduped[:requested_count]
+    final_clips = snap_clips_to_word_boundaries(final_clips, segments)
     if final_clips and not any(c.get("is_master_reel") for c in final_clips):
         final_clips[0]["is_master_reel"] = True
 

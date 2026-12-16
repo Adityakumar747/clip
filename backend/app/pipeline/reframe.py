@@ -109,15 +109,21 @@ def compute_smart_reframe_path(video_path: str, start_time: float, end_time: flo
 
 def get_center_crop(video_path: str, target_aspect: float = 9/16) -> dict:
     """Calculates 9:16 center crop coordinates for a given video file."""
+    return get_manual_crop(video_path, offset_x=0.5, target_aspect=target_aspect)
+
+
+def get_manual_crop(video_path: str, offset_x: float = 0.5, target_aspect: float = 9/16) -> dict:
+    """Calculates 9:16 crop coordinates at a normalized horizontal offset (0.0=left, 0.5=center, 1.0=right)."""
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
-        return _center_crop_fallback(1920, 1080, target_aspect)
+        return _center_crop_fallback(1920, 1080, target_aspect, offset_x=offset_x)
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 1920
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 1080
     cap.release()
-    return _center_crop_fallback(width, height, target_aspect)
+    return _center_crop_fallback(width, height, target_aspect, offset_x=offset_x)
 
-def _center_crop_fallback(width: int, height: int, target_aspect: float) -> dict:
+
+def _center_crop_fallback(width: int, height: int, target_aspect: float, offset_x: float = 0.5) -> dict:
     crop_h = height
     crop_w = int(crop_h * target_aspect)
     if crop_w > width:
@@ -125,12 +131,14 @@ def _center_crop_fallback(width: int, height: int, target_aspect: float) -> dict
         crop_h = int(crop_w / target_aspect)
     crop_w = (crop_w // 2) * 2
     crop_h = (crop_h // 2) * 2
-    
-    crop_x = (((width - crop_w) // 2) // 2) * 2
+
+    ratio = max(0.0, min(1.0, float(offset_x)))
+    max_x = max(0, width - crop_w)
+    crop_x = (int(round(max_x * ratio)) // 2) * 2
     crop_y = (((height - crop_h) // 2) // 2) * 2
 
     return {
-        "crop_x": max(0, crop_x),
+        "crop_x": max(0, min(max_x, crop_x)),
         "crop_y": max(0, crop_y),
         "crop_w": crop_w,
         "crop_h": crop_h,

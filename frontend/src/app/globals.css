@@ -24,3 +24,52 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+@keyframes wordPop {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.14);
+  }
+}
+
+.anim-word-pop {
+  animation: wordPop 1.15s ease-in-out infinite;
+}
+
+@keyframes phoneFloat {
+  0%, 100% {
+    transform: perspective(1100px) rotateY(-8deg) rotateX(4deg) translateY(0px);
+  }
+  50% {
+    transform: perspective(1100px) rotateY(-5deg) rotateX(2deg) translateY(-12px);
+  }
+}
+
+@keyframes shadowFloat {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.28;
+  }
+  50% {
+    transform: scale(0.86);
+    opacity: 0.16;
+  }
+}
+
+.anim-phone-float {
+  animation: phoneFloat 4.5s ease-in-out infinite;
+  transform-style: preserve-3d;
+}
+
+.anim-shadow-float {
+  animation: shadowFloat 4.5s ease-in-out infinite;
+}
+
+.moonshot-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(99, 102, 241, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(99, 102, 241, 0.06) 1px, transparent 1px);
+  background-size: 28px 28px;
+}

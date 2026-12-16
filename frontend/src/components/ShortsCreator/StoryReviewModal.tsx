@@ -14,8 +14,12 @@ import {
   Zap,
   CheckCircle2,
   Globe,
-  Scissors
+  Scissors,
+  Image as ImageIcon,
+  Upload,
 } from 'lucide-react';
+import { API_BASE_URL } from '@/lib/constants';
+import { uploadThumbnail } from '@/lib/studioApi';
 import {
   GeneratedScriptResponse,
   CustomSubtitleOptions,
@@ -37,7 +41,7 @@ export function StoryReviewModal({ scriptData, onClose, onRenderComplete }: Stor
   const [hookEn, setHookEn] = useState(scriptData.scripts.hook_text_en || 'WAIT FOR IT');
   const [titleEn, setTitleEn] = useState(scriptData.scripts.title_en || 'Nobody Expected What Happened! 😱');
   const [scriptEn, setScriptEn] = useState(scriptData.scripts.script_en || '');
-  const [voiceEn, setVoiceEn] = useState('en_us_christopher');
+  const [voiceEn, setVoiceEn] = useState('en_us_guy');
 
   // Hindi fields
   const [hookHi, setHookHi] = useState(scriptData.scripts.hook_text_hi || 'ध्यान से देखो');
@@ -58,6 +62,10 @@ export function StoryReviewModal({ scriptData, onClose, onRenderComplete }: Stor
   const [sfxType, setSfxType] = useState<'whoosh' | 'pop' | 'hit' | 'none'>('whoosh');
   const [musicPreset, setMusicPreset] = useState('suspense');
   const [musicVolume, setMusicVolume] = useState(0.12);
+  const [endCardThumbPath, setEndCardThumbPath] = useState<string | undefined>(undefined);
+  const [endCardThumbUrl, setEndCardThumbUrl] = useState<string | null>(null);
+  const [endCardDuration, setEndCardDuration] = useState<number>(5);
+  const [uploadingThumb, setUploadingThumb] = useState(false);
 
   // Render execution state
   const [isRendering, setIsRendering] = useState(false);
@@ -76,6 +84,21 @@ export function StoryReviewModal({ scriptData, onClose, onRenderComplete }: Stor
     box_opacity: boxOpacity,
     position,
     chunk_size: 3,
+  };
+
+  const handleThumbUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingThumb(true);
+    try {
+      const res = await uploadThumbnail(file);
+      setEndCardThumbPath(res.thumbnail_path);
+      setEndCardThumbUrl(`${API_BASE_URL}${res.thumbnail_url}`);
+    } catch (err: unknown) {
+      setRenderError(err instanceof Error ? err.message : 'Thumbnail upload failed');
+    } finally {
+      setUploadingThumb(false);
+    }
   };
 
   const handleRender = async (mode: 'en' | 'hi' | 'both') => {
@@ -101,6 +124,8 @@ export function StoryReviewModal({ scriptData, onClose, onRenderComplete }: Stor
           music_volume: musicVolume,
           color_filter: 'none',
           subtitle_style: subtitleOptions,
+          end_card_thumbnail: endCardThumbPath,
+          end_card_duration: endCardDuration,
         });
         completedResults.push(enRes);
       }
@@ -122,6 +147,8 @@ export function StoryReviewModal({ scriptData, onClose, onRenderComplete }: Stor
           music_volume: musicVolume,
           color_filter: 'none',
           subtitle_style: subtitleOptions,
+          end_card_thumbnail: endCardThumbPath,
+          end_card_duration: endCardDuration,
         });
         completedResults.push(hiRes);
       }
@@ -251,10 +278,14 @@ export function StoryReviewModal({ scriptData, onClose, onRenderComplete }: Stor
                       onChange={(e) => setVoiceEn(e.target.value)}
                       className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-zinc-300 focus:outline-none focus:border-amber-500"
                     >
-                      <option value="en_us_christopher">Christopher (Deep Documentary / True Crime)</option>
-                      <option value="en_us_guy">Guy (High-Energy Viral / Fast-Paced)</option>
-                      <option value="en_us_jenny">Jenny (Natural Dramatic Storyteller)</option>
-                      <option value="en_us_eric">Eric (Cinematic Movie Trailer)</option>
+                      <option value="en_us_guy">⚡ Guy — US Viral Energy (Fast & Punchy)</option>
+                      <option value="en_us_christopher">🎙️ Christopher — US Documentary Deep</option>
+                      <option value="en_us_steffan">🎭 Steffan — US Dramatic Storyteller</option>
+                      <option value="en_us_tony">💼 Tony — US Confident Authority</option>
+                      <option value="en_us_jenny">🌟 Jenny — US Natural Female</option>
+                      <option value="en_us_aria">🎶 Aria — US Expressive Dynamic Female</option>
+                      <option value="en_us_davis">😎 Davis — US Casual & Cool</option>
+                      <option value="en_gb_ryan">🇬🇧 Ryan — British Documentary Narrator</option>
                     </select>
                   </div>
                 </div>
@@ -306,8 +337,8 @@ export function StoryReviewModal({ scriptData, onClose, onRenderComplete }: Stor
                       onChange={(e) => setVoiceHi(e.target.value)}
                       className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-zinc-300 focus:outline-none focus:border-amber-500"
                     >
-                      <option value="hi_in_madhur">Madhur (Facto Madhu Viral Male Narrator)</option>
-                      <option value="hi_in_swara">Swara (Expressive Dramatic Female Storyteller)</option>
+                      <option value="hi_in_madhur">⚡ Madhur — Hindi Viral Fact Narrator (Facto Style)</option>
+                      <option value="hi_in_swara">🎭 Swara — Hindi Expressive Female Storyteller</option>
                     </select>
                   </div>
                 </div>
@@ -465,6 +496,57 @@ export function StoryReviewModal({ scriptData, onClose, onRenderComplete }: Stor
                       <option value="cinematic">Epic Cinematic Orchestral</option>
                       <option value="none">No Background Music</option>
                     </select>
+                  </div>
+
+                  {/* End-Card Promo Thumbnail */}
+                  <div className="pt-2 border-t border-zinc-800/80 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-zinc-200 flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
+                        Promo Thumbnail (Last {endCardDuration}s)
+                      </span>
+                      {endCardThumbUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEndCardThumbPath(undefined);
+                            setEndCardThumbUrl(null);
+                          }}
+                          className="text-[11px] text-rose-400 hover:text-rose-300 font-semibold"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                    {endCardThumbUrl ? (
+                      <div className="flex items-center gap-2.5 bg-zinc-950 border border-zinc-800 rounded-xl p-2">
+                        <img src={endCardThumbUrl} alt="Promo" className="w-16 aspect-video rounded object-cover" />
+                        <div className="flex-1 space-y-1">
+                          <span className="text-[10px] text-emerald-400 font-semibold block">Pop-up + blur active ({endCardDuration}s)</span>
+                          <input
+                            type="range"
+                            min={2}
+                            max={10}
+                            step={0.5}
+                            value={endCardDuration}
+                            onChange={(e) => setEndCardDuration(parseFloat(e.target.value))}
+                            className="w-full accent-amber-500"
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <label className="flex items-center justify-center gap-1.5 cursor-pointer text-[11px] text-zinc-300 hover:text-white border border-dashed border-zinc-700 hover:border-amber-500 rounded-xl py-2 transition-colors">
+                        <Upload className="w-3.5 h-3.5 text-amber-400" />
+                        {uploadingThumb ? 'Uploading...' : 'Upload Long Video Thumbnail'}
+                        <input
+                          type="file"
+                          accept=".jpg,.jpeg,.png,.webp"
+                          className="hidden"
+                          onChange={handleThumbUpload}
+                          disabled={uploadingThumb}
+                        />
+                      </label>
+                    )}
                   </div>
                 </div>
               </div>

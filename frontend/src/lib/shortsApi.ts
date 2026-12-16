@@ -45,6 +45,8 @@ export interface RenderShortsPayload {
   music_volume: number;
   color_filter: string;
   subtitle_style: CustomSubtitleOptions;
+  end_card_thumbnail?: string;
+  end_card_duration?: number;
 }
 
 export interface RenderedShortResult {
@@ -57,14 +59,43 @@ export interface RenderedShortResult {
   hook_text: string;
 }
 
+export interface RenderedVideo {
+  id: string;
+  project_id: string;
+  language: string;
+  title: string;
+  hook_text: string;
+  video_path: string;
+  duration: number;
+  niche: string;
+  tags_json: string;
+  custom_settings_json?: string;
+  created_at: string;
+  url: string;
+}
+
 export interface ChannelItem {
   id: string;
   platform: 'youtube' | 'instagram';
   name: string;
   niche: string;
   target_audience: string;
+  credentials_json?: string;
   is_active: number;
   created_at: string;
+}
+
+export interface SchedulerStatus {
+  active: boolean;
+  mode: string;
+  pending_count: number;
+  published_count: number;
+  failed_count: number;
+  uploading_count: number;
+  next_scheduled_time: string | null;
+  next_video_title: string | null;
+  next_platform: string | null;
+  seconds_until_next: number | null;
 }
 
 export interface QueueItem {
@@ -82,6 +113,20 @@ export interface QueueItem {
   niche?: string;
   created_at: string;
 }
+
+export interface VoiceItem {
+  id: string;
+  name: string;
+  language: string;
+  gender: string;
+  pitch: string;
+  rate: string;
+  description: string;
+}
+
+// ==================
+// SCRIPTS & RENDERING
+// ==================
 
 export async function generateShortsScript(
   urlOrPath: string,
@@ -121,12 +166,37 @@ export async function renderShortsVideo(payload: RenderShortsPayload): Promise<R
   return res.json();
 }
 
-export async function fetchRenderedVideos(): Promise<any[]> {
+export async function fetchRenderedVideos(): Promise<RenderedVideo[]> {
   const res = await fetch(`${API_BASE_URL}/api/rendered-videos`);
   if (!res.ok) return [];
   const data = await res.json();
   return data.videos || [];
 }
+
+export async function deleteRenderedVideo(videoId: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/rendered-videos/${videoId}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to delete video' }));
+    throw new Error(err.detail || 'Delete failed');
+  }
+}
+
+// ==================
+// TTS VOICES
+// ==================
+
+export async function fetchAvailableVoices(): Promise<Record<string, VoiceItem>> {
+  const res = await fetch(`${API_BASE_URL}/api/tts/voices`);
+  if (!res.ok) return {};
+  const data = await res.json();
+  return data.voices || {};
+}
+
+// ==================
+// CHANNELS
+// ==================
 
 export async function fetchChannels(): Promise<ChannelItem[]> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/channels`);
@@ -145,6 +215,47 @@ export async function createChannel(channel: Partial<ChannelItem>): Promise<stri
   return data.channel_id;
 }
 
+export async function deleteChannel(channelId: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/publisher/channels/${channelId}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to delete channel' }));
+    throw new Error(err.detail || 'Delete failed');
+  }
+}
+
+export async function updateChannel(
+  channelId: string,
+  updates: Partial<ChannelItem> & { credentials?: any }
+): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/publisher/channels/${channelId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to update channel' }));
+    throw new Error(err.detail || 'Update failed');
+  }
+}
+
+export async function startYouTubeOAuth(channelId?: string): Promise<{ status: string; message: string }> {
+  const url = channelId
+    ? `${API_BASE_URL}/api/publisher/youtube/start-oauth?channel_id=${channelId}`
+    : `${API_BASE_URL}/api/publisher/youtube/start-oauth`;
+  const res = await fetch(url, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to start OAuth' }));
+    throw new Error(err.detail || 'OAuth initiation failed');
+  }
+  return res.json();
+}
+
+// ==================
+// PUBLISH QUEUE & SCHEDULER
+// ==================
+
 export async function fetchPublishQueue(): Promise<QueueItem[]> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/queue`);
   if (!res.ok) return [];
@@ -152,12 +263,33 @@ export async function fetchPublishQueue(): Promise<QueueItem[]> {
   return data.queue || [];
 }
 
+export async function fetchSchedulerStatus(): Promise<SchedulerStatus> {
+  const res = await fetch(`${API_BASE_URL}/api/publisher/scheduler-status`);
+  if (!res.ok) {
+    return {
+      active: false,
+      mode: 'offline',
+      pending_count: 0,
+      published_count: 0,
+      failed_count: 0,
+      uploading_count: 0,
+      next_scheduled_time: null,
+      next_video_title: null,
+      next_platform: null,
+      seconds_until_next: null,
+    };
+  }
+  return res.json();
+}
+
 export async function scheduleBulkUpload(
   videoIds: string[],
   platform: 'youtube' | 'instagram' = 'youtube',
   channelId?: string,
   privacy: 'unlisted' | 'public' | 'private' = 'unlisted',
-  timeSlot: string = 'daily_10pm'
+  timeSlot: string = 'daily_10pm',
+  startDateIso?: string,
+  customIntervalHours?: number
 ): Promise<string[]> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/queue`, {
     method: 'POST',
@@ -168,10 +300,22 @@ export async function scheduleBulkUpload(
       channel_id: channelId,
       privacy,
       time_slot: timeSlot,
+      start_date_iso: startDateIso,
+      custom_interval_hours: customIntervalHours,
     }),
   });
   const data = await res.json();
   return data.queue_ids || [];
+}
+
+export async function deleteQueueItem(queueId: string): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/api/publisher/queue/${queueId}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to delete queue item' }));
+    throw new Error(err.detail || 'Delete failed');
+  }
 }
 
 export async function runSingleQueueUpload(queueId: string): Promise<any> {
@@ -185,5 +329,149 @@ export async function runAllDueUploads(): Promise<any> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/run-all-due`, {
     method: 'POST',
   });
+  return res.json();
+}
+
+// ==================
+// MANUAL IMPORT
+// ==================
+
+
+export async function importClipsFromJob(options: {
+  job_id: string;
+  clip_indices?: number[];
+  niche?: string;
+  language?: string;
+  channel_id?: string;
+  platform?: string;
+  privacy?: string;
+  auto_schedule?: boolean;
+  time_slot?: string;
+  start_date_iso?: string;
+  custom_interval_hours?: number;
+}): Promise<{
+  status: string;
+  imported_count: number;
+  videos: { video_id: string; title: string; filename: string; duration: number; score?: number; url: string }[];
+  errors: { clip_index?: number; error: string }[];
+  scheduled_queue_ids: string[];
+}> {
+  const res = await fetch(`${API_BASE_URL}/api/publisher/import-from-job`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      job_id: options.job_id,
+      clip_indices: options.clip_indices,
+      niche: options.niche || 'general',
+      language: options.language || 'en',
+      channel_id: options.channel_id,
+      platform: options.platform || 'youtube',
+      privacy: options.privacy || 'unlisted',
+      auto_schedule: options.auto_schedule || false,
+      time_slot: options.time_slot || 'daily_10pm',
+      start_date_iso: options.start_date_iso,
+      custom_interval_hours: options.custom_interval_hours,
+    }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to import clips' }));
+    throw new Error(err.detail || 'Import from job failed');
+  }
+  return res.json();
+}
+
+export async function importVideoToPublisher(payload: {
+  video_path: string;
+  title: string;
+  niche: string;
+  language: string;
+  channel_id?: string;
+  platform: string;
+  privacy: string;
+  schedule_immediately?: boolean;
+}): Promise<{ video_id: string; queue_id?: string; title: string }> {
+  const res = await fetch(`${API_BASE_URL}/api/publisher/import-video`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to import video' }));
+    throw new Error(err.detail || 'Import failed');
+  }
+  return res.json();
+}
+
+export async function importZipToPublisher(
+  file: File,
+  options: {
+    niche: string;
+    language: string;
+    channel_id?: string;
+    platform: string;
+    privacy: string;
+  }
+): Promise<{ imported_count: number; videos: any[]; errors: any[] }> {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('niche', options.niche);
+  formData.append('language', options.language);
+  formData.append('channel_id', options.channel_id || '');
+  formData.append('platform', options.platform);
+  formData.append('privacy', options.privacy);
+
+  const res = await fetch(`${API_BASE_URL}/api/publisher/import-zip`, {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to import ZIP' }));
+    throw new Error(err.detail || 'ZIP import failed');
+  }
+  return res.json();
+}
+
+export async function uploadDirectVideos(
+  files: File[],
+  options: {
+    niche?: string;
+    language?: string;
+    channel_id?: string;
+    platform?: string;
+    privacy?: string;
+    auto_schedule?: boolean;
+    time_slot?: string;
+    start_date_iso?: string;
+    custom_interval_hours?: number;
+  }
+): Promise<{
+  status: string;
+  imported_count: number;
+  videos: { video_id: string; title: string; filename: string; duration: number; url: string }[];
+  errors: any[];
+  scheduled_queue_ids: string[];
+}> {
+  const formData = new FormData();
+  files.forEach((file) => {
+    formData.append('files', file);
+  });
+  if (options.niche) formData.append('niche', options.niche);
+  if (options.language) formData.append('language', options.language);
+  if (options.channel_id) formData.append('channel_id', options.channel_id);
+  if (options.platform) formData.append('platform', options.platform);
+  if (options.privacy) formData.append('privacy', options.privacy);
+  if (options.auto_schedule) formData.append('auto_schedule', 'true');
+  if (options.time_slot) formData.append('time_slot', options.time_slot);
+  if (options.start_date_iso) formData.append('start_date_iso', options.start_date_iso);
+  if (options.custom_interval_hours) formData.append('custom_interval_hours', String(options.custom_interval_hours));
+
+  const res = await fetch(`${API_BASE_URL}/api/publisher/upload-videos`, {
+    method: 'POST',
+    body: formData,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to upload videos' }));
+    throw new Error(err.detail || 'Upload failed');
+  }
   return res.json();
 }

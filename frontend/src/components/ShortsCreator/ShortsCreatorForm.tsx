@@ -139,8 +139,25 @@ export function ShortsCreatorForm({ onScriptGenerated }: ShortsCreatorFormProps)
         {/* Step 1: Video Input */}
         <div>
           <label className="block text-xs font-semibold text-zinc-300 uppercase tracking-wider mb-2">
-            1. Source Video (YouTube Link or Upload)
+            1. Source Video — Paste URL or Upload File
           </label>
+
+          {/* Platform badges */}
+          <div className="flex flex-wrap gap-1.5 mb-3">
+            {[
+              { label: 'YouTube', color: 'text-rose-400 bg-rose-500/10 border-rose-500/20' },
+              { label: 'TikTok', color: 'text-pink-400 bg-pink-500/10 border-pink-500/20' },
+              { label: 'Instagram', color: 'text-purple-400 bg-purple-500/10 border-purple-500/20' },
+              { label: 'Kuaishou', color: 'text-orange-400 bg-orange-500/10 border-orange-500/20' },
+              { label: 'Twitter/X', color: 'text-sky-400 bg-sky-500/10 border-sky-500/20' },
+              { label: 'Facebook', color: 'text-blue-400 bg-blue-500/10 border-blue-500/20' },
+            ].map((p) => (
+              <span key={p.label} className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${p.color}`}>
+                {p.label}
+              </span>
+            ))}
+          </div>
+
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="relative flex-1">
               <Link className="absolute left-3.5 top-3.5 w-4 h-4 text-zinc-500" />
@@ -151,7 +168,7 @@ export function ShortsCreatorForm({ onScriptGenerated }: ShortsCreatorFormProps)
                   setUrl(e.target.value);
                   setUploadedFileName(null);
                 }}
-                placeholder="Paste YouTube Short or video link (https://...)"
+                placeholder="YouTube, TikTok, Instagram, Kuaishou, Twitter/X link..."
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
               />
             </div>

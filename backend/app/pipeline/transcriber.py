@@ -1,75 +1,496 @@
 import os
+import re
+import json
+import math
+import wave
+import array
+import shutil
 import subprocess
 import logging
-from faster_whisper import WhisperModel
+from typing import Optional, List, Dict, Any, Callable
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Cached model - reset to None forces fresh load at startup
+# Cached local fallback model
 _model = None
+_NON_LATIN_INDIC_RE = re.compile(r"[\u0900-\u097F\u0600-\u06FF]")
+
 
 def get_whisper_model():
     global _model
     if _model is None:
-        logger.info("Loading Faster-Whisper model: tiny (CPU int8)...")
-        _model = WhisperModel("tiny", device="cpu", compute_type="int8")
-        logger.info("Whisper model loaded.")
+        model_size = os.getenv("LOCAL_WHISPER_MODEL", "base")
+        logger.info(f"Loading local Faster-Whisper model: {model_size} (CPU int8)...")
+        from faster_whisper import WhisperModel
+        _model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        logger.info("Local Whisper model loaded.")
     return _model
+
 
 def extract_audio_wav(video_path: str) -> str:
     """
-    Pre-extracts audio from video to a WAV file.
-    Whisper processes WAV ~4x faster than decoding MP4 inline.
+    Pre-extracts 16kHz mono WAV audio from video for fast transcription & waveform analysis.
     """
     wav_path = os.path.splitext(video_path)[0] + "_audio.wav"
-    if os.path.exists(wav_path):
+    if os.path.exists(wav_path) and os.path.getsize(wav_path) > 1000:
         return wav_path
 
     cmd = [
         "ffmpeg", "-y",
         "-i", video_path,
-        "-vn",                # no video
-        "-ar", "16000",       # 16kHz mono — exactly what Whisper needs
+        "-vn",
+        "-ar", "16000",
         "-ac", "1",
         "-f", "wav",
-        wav_path
+        wav_path,
     ]
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode != 0:
-        logger.warning(f"Audio extraction failed, using video directly: {result.stderr.decode()[:200]}")
-        return video_path  # fallback
+        logger.warning(f"Audio extraction failed, using video directly: {result.stderr.decode(errors='ignore')[:200]}")
+        return video_path
     logger.info(f"Audio extracted to: {wav_path}")
     return wav_path
 
-def transcribe_audio(video_path: str, language: str = "auto", cancel_check: callable = None) -> dict:
+
+def _extract_compact_mp3_chunks(audio_or_video_path: str, chunk_seconds: int = 1200) -> List[Dict[str, Any]]:
     """
-    Transcribes audio using faster-whisper (tiny model, int8 CPU).
-    Pre-extracts audio to WAV for maximum speed.
-    Supports live cancellation checks.
-    Returns dict with language, duration, text, segments (with word timestamps).
+    Encodes input audio into compact 16kHz mono 48kbps MP3 (~360KB/min) so long videos
+    fit cleanly inside Groq Whisper's 25MB upload limit, splitting if >20MB.
+    Returns list of {"path": str, "offset": float, "is_temp": bool}.
+    """
+    base_dir = os.path.dirname(os.path.abspath(audio_or_video_path))
+    stem = os.path.splitext(os.path.basename(audio_or_video_path))[0]
+    mp3_path = os.path.join(base_dir, f"{stem}_groq_tmp.mp3")
+
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", audio_or_video_path,
+        "-vn", "-ar", "16000", "-ac", "1", "-b:a", "48k",
+        mp3_path,
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if res.returncode != 0 or not os.path.exists(mp3_path):
+        raise RuntimeError("Failed to prepare compact MP3 for Groq Whisper.")
+
+    size_mb = os.path.getsize(mp3_path) / (1024 * 1024)
+    if size_mb <= 20.0:
+        return [{"path": mp3_path, "offset": 0.0, "is_temp": True}]
+
+    # Split into 20-minute MP3 chunks for 1+ hour videos
+    chunk_dir = os.path.join(base_dir, f"{stem}_groq_chunks")
+    os.makedirs(chunk_dir, exist_ok=True)
+    pattern = os.path.join(chunk_dir, "part_%03d.mp3")
+    split_cmd = [
+        "ffmpeg", "-y",
+        "-i", mp3_path,
+        "-f", "segment",
+        "-segment_time", str(chunk_seconds),
+        "-c", "copy",
+        pattern,
+    ]
+    subprocess.run(split_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+    try:
+        os.remove(mp3_path)
+    except Exception:
+        pass
+
+    parts = sorted(f for f in os.listdir(chunk_dir) if f.endswith(".mp3"))
+    out = []
+    for idx, fname in enumerate(parts):
+        out.append({
+            "path": os.path.join(chunk_dir, fname),
+            "offset": float(idx * chunk_seconds),
+            "is_temp": True,
+            "cleanup_dir": chunk_dir,
+        })
+    return out
+
+
+def _obj_to_dict(obj: Any) -> dict:
+    if isinstance(obj, dict):
+        return obj
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump()
+    return {k: getattr(obj, k) for k in dir(obj) if not k.startswith("_")}
+
+
+def _align_words_to_text(new_text: str, orig_words: List[Dict[str, Any]], seg_start: float, seg_end: float) -> List[Dict[str, Any]]:
+    """
+    Re-distributes word-level timestamps cleanly across `new_text` while keeping
+    lip-sync alignment with original Whisper word timings.
+    """
+    tokens = [t for t in new_text.strip().split() if t]
+    if not tokens:
+        return []
+
+    if orig_words and len(orig_words) == len(tokens):
+        return [
+            {
+                "word": tokens[i],
+                "start": round(float(orig_words[i]["start"]), 2),
+                "end": round(float(orig_words[i]["end"]), 2),
+                "probability": float(orig_words[i].get("probability", 0.95)),
+            }
+            for i in range(len(tokens))
+        ]
+
+    span_start = float(orig_words[0]["start"]) if orig_words else float(seg_start)
+    span_end = float(orig_words[-1]["end"]) if orig_words else float(seg_end)
+    total_dur = max(0.25, span_end - span_start)
+
+    # Weight duration proportionally by character length (+1 base weight)
+    weights = [max(1, len(tok)) + 1 for tok in tokens]
+    total_w = float(sum(weights))
+    cur = span_start
+    aligned: List[Dict[str, Any]] = []
+    for tok, w in zip(tokens, weights):
+        w_dur = total_dur * (w / total_w)
+        aligned.append({
+            "word": tok,
+            "start": round(cur, 2),
+            "end": round(cur + w_dur, 2),
+            "probability": 0.95,
+        })
+        cur += w_dur
+    return aligned
+
+
+def _parse_json_array(raw: str) -> Optional[List[Dict[str, Any]]]:
+    if not raw:
+        return None
+    j_s = raw.find("[")
+    j_e = raw.rfind("]")
+    if j_s == -1 or j_e == -1 or j_e <= j_s:
+        return None
+    try:
+        parsed = json.loads(raw[j_s:j_e + 1])
+        return parsed if isinstance(parsed, list) else None
+    except Exception:
+        return None
+
+
+def _call_hinglish_llm_batch(prompt: str) -> Optional[List[Dict[str, Any]]]:
+    """
+    Calls Groq LLMs first, then falls back to Gemini if Groq fails or rate-limits.
+    """
+    if settings.GROQ_API_KEY:
+        from groq import Groq
+        client = Groq(api_key=settings.GROQ_API_KEY)
+        groq_models = [
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-120b",
+            "qwen/qwen3-32b",
+            "llama-3.1-8b-instant",
+        ]
+        for m in groq_models:
+            try:
+                resp = client.chat.completions.create(
+                    model=m,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=0.1,
+                    max_tokens=3000,
+                )
+                raw = (resp.choices[0].message.content or "").strip()
+                parsed = _parse_json_array(raw)
+                if parsed is not None:
+                    return parsed
+            except Exception as e:
+                logger.warning(f"Hinglish conversion failed on Groq model {m}: {e}")
+
+    if settings.GEMINI_API_KEY:
+        try:
+            from google import genai
+            g_client = genai.Client(api_key=settings.GEMINI_API_KEY)
+            for gm in ("gemini-2.5-flash", "gemini-2.0-flash"):
+                try:
+                    resp = g_client.models.generate_content(model=gm, contents=prompt)
+                    raw = (getattr(resp, "text", None) or "").strip()
+                    parsed = _parse_json_array(raw)
+                    if parsed is not None:
+                        return parsed
+                except Exception as ge:
+                    logger.warning(f"Hinglish conversion failed on Gemini model {gm}: {ge}")
+        except Exception as e:
+            logger.warning(f"Gemini client init failed during Hinglish conversion: {e}")
+
+    return None
+
+
+def _build_hinglish_prompt(
+    payload: List[Dict[str, Any]],
+    prev_context: List[str],
+    context_hint: str = "",
+) -> str:
+    hint_line = f"\nTopic/Names context (spell these accurately): {context_hint}\n" if context_hint.strip() else ""
+    prev_line = (
+        f"\nPrevious lines for context only (DO NOT include in output): {json.dumps(prev_context, ensure_ascii=False)}\n"
+        if prev_context else ""
+    )
+    return f"""You are an expert Hinglish subtitle editor for viral Indian YouTube Shorts & Reels.
+Convert EVERY spoken line below into 100% pure, natural, accurate **Romanized Hinglish** (Hindi written in clean English/Roman alphabet, keeping natural English words in proper English).
+{hint_line}{prev_line}
+STRICT RULES:
+1. ZERO Devanagari (अ-ह) and ZERO Urdu/Arabic script allowed in output. Every single word must use only Roman/English letters (A-Z, a-z, 0-9, standard punctuation).
+2. Convert ALL Hindi/Urdu words into standard, easy-to-read Indian Hinglish spelling (e.g. "आज मैं आपको बताऊंगा" -> "Aaj main aapko bataunga"; use natural spellings like "main", "hai", "hain", "kya", "kyunki", "lekin", "phir", "aapko", "matlab", "samajh").
+3. Keep natural English words in proper English spelling (e.g. "business", "market", "video", "career", "mistake", "AI", "subscribe"). Do NOT translate English words into Hindi.
+4. Fix obvious speech-to-text phonetic errors using the surrounding context, WITHOUT changing the speaker's meaning or adding extra sentences.
+5. Keep every item concise, natural, and mapped to the exact same array index "i".
+6. Output ONLY a valid JSON array: [{{"i": 0, "text": "..."}}].
+
+Input:
+{json.dumps(payload, ensure_ascii=False)}"""
+
+
+def convert_segments_to_hinglish(
+    segments: List[Dict[str, Any]],
+    context_hint: str = "",
+    force: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Uses Groq/Gemini LLM to convert Devanagari/Urdu Hindi or broken ASR speech into crisp,
+    100% Romanized Hinglish subtitles while keeping English terms intact and preserving
+    exact per-segment timing alignment.
+    """
+    if not segments or (not settings.GROQ_API_KEY and not settings.GEMINI_API_KEY):
+        return segments
+
+    has_non_latin = any(_NON_LATIN_INDIC_RE.search(s.get("text", "")) for s in segments)
+    if not force and not has_non_latin:
+        return segments
+
+    updated = [dict(s) for s in segments]
+    batch_size = 20
+
+    def _process_slice(slice_segs: List[Dict[str, Any]], prev_ctx: List[str]) -> bool:
+        payload = [{"i": idx, "text": seg.get("text", "")} for idx, seg in enumerate(slice_segs)]
+        prompt = _build_hinglish_prompt(payload, prev_ctx, context_hint=context_hint)
+        parsed = _call_hinglish_llm_batch(prompt)
+        if not isinstance(parsed, list):
+            return False
+
+        by_idx = {
+            item.get("i"): str(item.get("text", "")).strip()
+            for item in parsed
+            if isinstance(item, dict) and item.get("i") is not None
+        }
+        all_clean = True
+        for idx, seg in enumerate(slice_segs):
+            new_text = by_idx.get(idx)
+            if new_text and not _NON_LATIN_INDIC_RE.search(new_text):
+                seg["text"] = new_text
+                seg["words"] = _align_words_to_text(
+                    new_text,
+                    seg.get("words") or [],
+                    float(seg.get("start", 0.0)),
+                    float(seg.get("end", 0.0)),
+                )
+            else:
+                all_clean = False
+        return all_clean
+
+    for start_idx in range(0, len(updated), batch_size):
+        batch = updated[start_idx:start_idx + batch_size]
+        prev_ctx = [s.get("text", "") for s in updated[max(0, start_idx - 2):start_idx] if s.get("text")]
+        ok = _process_slice(batch, prev_ctx)
+        if not ok:
+            # Retry in smaller sub-batches of 5 so no Devanagari/Urdu leaks through
+            for sub_start in range(0, len(batch), 5):
+                sub_batch = batch[sub_start:sub_start + 5]
+                if any(_NON_LATIN_INDIC_RE.search(s.get("text", "")) for s in sub_batch) or force:
+                    _process_slice(sub_batch, prev_ctx)
+
+    return updated
+
+
+def _transcribe_with_groq(
+    video_path: str,
+    language: str = "auto",
+    caption_prompt: str = "",
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> dict:
+    """
+    Transcribes audio via Groq `whisper-large-v3-turbo` with word-level timestamps.
+    """
+    from groq import Groq
+    client = Groq(api_key=settings.GROQ_API_KEY)
+
+    lang_norm = (language or "auto").lower().strip()
+    groq_lang = None
+    if lang_norm == "en":
+        groq_lang = "en"
+    elif lang_norm == "hi":
+        groq_lang = "hi"
+    # For "auto" or "hinglish", leave groq_lang=None so mixed Hindi+English code-switching works naturally!
+
+    base_prompt = (
+        "Natural Hinglish (Hindi and English) spoken video. Write Hindi words in clean Roman Hinglish "
+        "(jaise main, aapko, kyunki, lekin, samajh, matlab, kya, hai) and keep English words in proper English."
+        if lang_norm in ("auto", "hinglish", "hi")
+        else "Clear spoken English video with accurate punctuation and technical terms."
+    )
+    if caption_prompt and caption_prompt.strip():
+        base_prompt = f"{base_prompt} Important terms/names: {caption_prompt.strip()}"
+
+    chunks = _extract_compact_mp3_chunks(video_path)
+    all_segments: List[Dict[str, Any]] = []
+    full_text_list: List[str] = []
+    detected_lang = lang_norm
+    total_duration = 0.0
+
+    try:
+        for ch in chunks:
+            if cancel_check and cancel_check():
+                raise RuntimeError("Transcription aborted: Job was cancelled by user.")
+
+            offset = float(ch["offset"])
+            with open(ch["path"], "rb") as audio_file:
+                kwargs: Dict[str, Any] = {
+                    "file": (os.path.basename(ch["path"]), audio_file.read()),
+                    "model": "whisper-large-v3-turbo",
+                    "response_format": "verbose_json",
+                    "timestamp_granularities": ["word", "segment"],
+                    "prompt": base_prompt,
+                    "temperature": 0.0,
+                }
+                if groq_lang:
+                    kwargs["language"] = groq_lang
+
+                resp = client.audio.transcriptions.create(**kwargs)
+
+            data = _obj_to_dict(resp)
+            detected_lang = data.get("language") or detected_lang
+            chunk_dur = float(data.get("duration") or 0.0)
+            total_duration = max(total_duration, offset + chunk_dur)
+
+            raw_words = [_obj_to_dict(w) for w in (data.get("words") or [])]
+            raw_segs = [_obj_to_dict(s) for s in (data.get("segments") or [])]
+
+            # Normalize word timestamps with chunk offset
+            norm_words = [
+                {
+                    "word": str(w.get("word") or "").strip(),
+                    "start": round(float(w.get("start") or 0.0) + offset, 2),
+                    "end": round(float(w.get("end") or 0.0) + offset, 2),
+                    "probability": 0.95,
+                }
+                for w in raw_words
+                if str(w.get("word") or "").strip()
+            ]
+
+            word_cursor = 0
+            for seg in raw_segs:
+                seg_s = round(float(seg.get("start") or 0.0) + offset, 2)
+                seg_e = round(float(seg.get("end") or 0.0) + offset, 2)
+                seg_text = str(seg.get("text") or "").strip()
+                if not seg_text:
+                    continue
+
+                seg_words = []
+                while word_cursor < len(norm_words):
+                    w = norm_words[word_cursor]
+                    mid = (w["start"] + w["end"]) / 2.0
+                    if mid <= seg_e + 0.08:
+                        if mid >= seg_s - 0.15 or not seg_words:
+                            seg_words.append(w)
+                        word_cursor += 1
+                    else:
+                        break
+
+                if not seg_words:
+                    seg_words = _align_words_to_text(seg_text, [], seg_s, seg_e)
+
+                all_segments.append({
+                    "start": seg_s,
+                    "end": seg_e,
+                    "text": seg_text,
+                    "words": seg_words,
+                })
+                full_text_list.append(seg_text)
+
+        # If Hinglish requested, or Hindi/Urdu detected (at video level or in any segment during auto), convert to clean Romanized Hinglish!
+        has_indic_script = any(_NON_LATIN_INDIC_RE.search(s.get("text", "")) for s in all_segments)
+        if lang_norm == "hinglish" or (
+            lang_norm == "auto" and (str(detected_lang).lower() in ("hi", "hindi", "ur", "urdu") or has_indic_script)
+        ):
+            logger.info("Converting/polishing transcript into 100% Romanized Hinglish captions...")
+            all_segments = convert_segments_to_hinglish(
+                all_segments,
+                context_hint=caption_prompt,
+                force=(lang_norm == "hinglish"),
+            )
+            full_text_list = [s["text"] for s in all_segments]
+
+        return {
+            "language": "hinglish" if lang_norm == "hinglish" else str(detected_lang),
+            "duration": total_duration,
+            "text": " ".join(full_text_list),
+            "segments": all_segments,
+            "engine": "groq_whisper_large_v3_turbo",
+        }
+    finally:
+        for ch in chunks:
+            if ch.get("cleanup_dir") and os.path.exists(ch["cleanup_dir"]):
+                shutil.rmtree(ch["cleanup_dir"], ignore_errors=True)
+            elif ch.get("is_temp") and os.path.exists(ch["path"]):
+                try:
+                    os.remove(ch["path"])
+                except Exception:
+                    pass
+
+
+def transcribe_audio(
+    video_path: str,
+    language: str = "auto",
+    cancel_check: callable = None,
+    caption_prompt: str = "",
+) -> dict:
+    """
+    Transcribes audio with word-level timestamps.
+    Uses Groq `whisper-large-v3-turbo` (+ Hinglish smart normalization) as primary engine
+    for superior Hinglish/English accuracy, with automatic fallback to local Faster-Whisper.
     """
     if cancel_check and cancel_check():
         raise RuntimeError("Transcription aborted: Job was cancelled by user.")
 
-    model = get_whisper_model()
-    lang_param = None if language in ["auto", None, ""] else language
-
-    # Pre-extract audio for speed
+    # Pre-extract 16kHz mono WAV (also reused by waveform & energy peak analysis)
     audio_path = extract_audio_wav(video_path)
 
     if cancel_check and cancel_check():
         raise RuntimeError("Transcription aborted: Job was cancelled by user.")
 
-    logger.info(f"Starting transcription for {audio_path}")
+    if settings.GROQ_API_KEY:
+        try:
+            logger.info(f"Transcribing with Groq whisper-large-v3-turbo (language={language})...")
+            return _transcribe_with_groq(
+                audio_path,
+                language=language,
+                caption_prompt=caption_prompt,
+                cancel_check=cancel_check,
+            )
+        except Exception as ge:
+            logger.warning(f"Groq Whisper failed ({ge}); falling back to local Faster-Whisper.")
 
+    model = get_whisper_model()
+    lang_norm = (language or "auto").lower().strip()
+    lang_param = None if lang_norm in ("auto", "hinglish", "") else lang_norm
+
+    local_prompt = caption_prompt.strip()
+    if lang_norm in ("auto", "hinglish") and not local_prompt:
+        local_prompt = "Natural Hinglish (Hindi + English) spoken video in clean Roman script."
+    elif lang_norm in ("auto", "hinglish"):
+        local_prompt = f"Natural Hinglish (Hindi + English). {local_prompt}"
+
+    logger.info(f"Starting local Faster-Whisper transcription for {audio_path}")
     segments_raw, info = model.transcribe(
         audio_path,
         word_timestamps=True,
         language=lang_param,
-        beam_size=1,
-        best_of=1,
-        vad_filter=True,   # skip silent sections automatically
-        vad_parameters={"min_silence_duration_ms": 500}
+        beam_size=5,
+        best_of=2,
+        initial_prompt=local_prompt or None,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 500},
     )
 
     segments = []
@@ -82,7 +503,7 @@ def transcribe_audio(video_path: str, language: str = "auto", cancel_check: call
             "start": round(seg.start, 2),
             "end": round(seg.end, 2),
             "text": seg.text.strip(),
-            "words": []
+            "words": [],
         }
         if seg.words:
             for w in seg.words:
@@ -90,14 +511,140 @@ def transcribe_audio(video_path: str, language: str = "auto", cancel_check: call
                     "word": w.word.strip(),
                     "start": round(w.start, 2),
                     "end": round(w.end, 2),
-                    "probability": round(w.probability, 2)
+                    "probability": round(w.probability, 2),
                 })
         segments.append(seg_dict)
         full_text_list.append(seg.text.strip())
+
+    has_indic_local = any(_NON_LATIN_INDIC_RE.search(s.get("text", "")) for s in segments)
+    if (settings.GROQ_API_KEY or settings.GEMINI_API_KEY) and (
+        lang_norm == "hinglish"
+        or (lang_norm == "auto" and (str(info.language).lower() in ("hi", "hindi", "ur", "urdu") or has_indic_local))
+    ):
+        segments = convert_segments_to_hinglish(segments, context_hint=caption_prompt, force=(lang_norm == "hinglish"))
+        full_text_list = [s["text"] for s in segments]
 
     return {
         "language": info.language,
         "duration": info.duration,
         "text": " ".join(full_text_list),
-        "segments": segments
+        "segments": segments,
+        "engine": "local_faster_whisper",
     }
+
+
+def extract_audio_waveform_and_silences(
+    media_path: str,
+    range_start: float = 0.0,
+    range_end: Optional[float] = None,
+    samples_per_sec: int = 12,
+    silence_threshold: float = 0.045,
+    min_silence_dur: float = 0.70,
+) -> Dict[str, Any]:
+    """
+    Extracts normalized audio amplitude peaks (`waveform`) and quiet pause intervals (`silences`)
+    inside [range_start, range_end] for visual timeline editing and 1-click Auto Cut Silences.
+    """
+    if not media_path or not os.path.exists(media_path):
+        return {"waveform": [], "silences": []}
+
+    wav_path = extract_audio_wav(media_path)
+    if not os.path.exists(wav_path) or not wav_path.lower().endswith(".wav"):
+        return {"waveform": [], "silences": []}
+
+    try:
+        with wave.open(wav_path, "rb") as wf:
+            sr = wf.getframerate() or 16000
+            n_frames = wf.getnframes()
+            total_dur = n_frames / float(sr)
+            s_t = max(0.0, float(range_start))
+            e_t = min(total_dur, float(range_end)) if range_end and range_end > 0 else total_dur
+            if e_t <= s_t:
+                return {"waveform": [], "silences": []}
+
+            start_frame = int(s_t * sr)
+            end_frame = int(e_t * sr)
+            wf.setpos(min(n_frames, start_frame))
+            raw_bytes = wf.readframes(max(0, end_frame - start_frame))
+
+        pcm = array.array("h")
+        pcm.frombytes(raw_bytes)
+        if not pcm:
+            return {"waveform": [], "silences": []}
+
+        step = max(1, int(sr / max(1, samples_per_sec)))
+        raw_rms: List[float] = []
+        times: List[float] = []
+        for idx in range(0, len(pcm), step):
+            chunk = pcm[idx:idx + step]
+            if not chunk:
+                continue
+            mean_sq = sum(x * x for x in chunk) / float(len(chunk))
+            raw_rms.append(math.sqrt(mean_sq))
+            times.append(round(s_t + (idx / float(sr)), 2))
+
+        if not raw_rms:
+            return {"waveform": [], "silences": []}
+
+        # Normalize against 95th percentile so loud spikes don't flatten speech
+        sorted_rms = sorted(raw_rms)
+        ref_peak = max(1.0, sorted_rms[int(0.95 * (len(sorted_rms) - 1))])
+        waveform = [
+            {"t": t, "amp": round(min(1.0, r / ref_peak), 3)}
+            for t, r in zip(times, raw_rms)
+        ]
+
+        # Detect contiguous silence gaps >= min_silence_dur
+        silences: List[List[float]] = []
+        sil_start: Optional[float] = None
+        bin_dur = 1.0 / max(1, samples_per_sec)
+        for pt in waveform:
+            if pt["amp"] < silence_threshold:
+                if sil_start is None:
+                    sil_start = pt["t"]
+            else:
+                if sil_start is not None:
+                    sil_end = pt["t"]
+                    if sil_end - sil_start >= min_silence_dur:
+                        # Leave tiny 0.12s natural breath margin on each side
+                        pad_s = round(sil_start + 0.10, 2)
+                        pad_e = round(sil_end - 0.10, 2)
+                        if pad_e - pad_s >= 0.35:
+                            silences.append([pad_s, pad_e])
+                    sil_start = None
+        if sil_start is not None:
+            sil_end = times[-1] + bin_dur
+            if sil_end - sil_start >= min_silence_dur:
+                pad_s = round(sil_start + 0.10, 2)
+                pad_e = round(sil_end - 0.10, 2)
+                if pad_e - pad_s >= 0.35:
+                    silences.append([pad_s, pad_e])
+
+        return {"waveform": waveform, "silences": silences}
+    except Exception as e:
+        logger.warning(f"Waveform extraction failed: {e}")
+        return {"waveform": [], "silences": []}
+
+
+def extract_audio_energy_peaks(video_path: str, top_k: int = 12) -> List[float]:
+    """
+    Identifies high-energy audio timestamps (laughs, emphasis, excitement) in 5s windows
+    to help the AI clip selector prioritize engaging moments.
+    """
+    data = extract_audio_waveform_and_silences(video_path, samples_per_sec=2)
+    wf = data.get("waveform") or []
+    if not wf:
+        return []
+
+    buckets: Dict[int, List[float]] = {}
+    for pt in wf:
+        b = int(pt["t"] // 5)
+        buckets.setdefault(b, []).append(pt["amp"])
+
+    scored = [
+        (b * 5.0 + 2.5, sum(amps) / len(amps))
+        for b, amps in buckets.items()
+        if amps
+    ]
+    scored.sort(key=lambda x: x[1], reverse=True)
+    return sorted([round(t, 1) for t, _ in scored[:top_k]])

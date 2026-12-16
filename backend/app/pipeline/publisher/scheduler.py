@@ -15,37 +15,102 @@ def schedule_bulk_videos(
     platform: str = "youtube",
     channel_id: Optional[str] = None,
     privacy: str = "unlisted",
-    time_slot: str = "daily_10pm",  # "immediate", "daily_10pm", "daily_8pm", "custom"
-    start_date_iso: Optional[str] = None
+    time_slot: str = "daily_10pm",  # "immediate", "daily_10pm", "daily_8pm", "custom", etc.
+    start_date_iso: Optional[str] = None,
+    custom_interval_hours: Optional[float] = None
 ) -> List[str]:
     """
-    Enqueues 1 to 50 videos for automated scheduled publishing.
-    Supports bulk unlisted drop or daily time slots (e.g. 1 video per day at 10:00 PM).
+    Enqueues 1 to 100+ videos for automated scheduled publishing.
+    Supports immediate drops, hourly cadences, peak daily slots,
+    multi-post daily slots (2x/day, 3x/day), and custom intervals.
     """
     queue_ids = []
     conn = get_db_connection()
 
     base_time = datetime.datetime.now()
+    has_explicit_start = False
     if start_date_iso:
         try:
             base_time = datetime.datetime.fromisoformat(start_date_iso)
+            has_explicit_start = True
         except Exception:
             pass
 
+    # Peak hour definitions (hour in 24h format)
+    DAILY_HOUR_MAP = {
+        "daily_9am": 9,
+        "daily_12pm": 12,
+        "daily_3pm": 15,
+        "daily_6pm": 18,
+        "daily_8pm": 20,
+        "daily_10pm": 22,
+    }
+
+    # Hourly interval definitions (in hours)
+    HOURLY_MAP = {
+        "every_1h": 1.0,
+        "every_2h": 2.0,
+        "every_3h": 3.0,
+        "every_4h": 4.0,
+        "every_6h": 6.0,
+        "every_12h": 12.0,
+    }
+
     for idx, vid_id in enumerate(video_ids):
-        # Calculate target schedule time
+        sched_time: Optional[str] = None
+
         if time_slot == "immediate":
             sched_time = None
-        elif time_slot == "daily_10pm":
-            target_day = base_time.date() + datetime.timedelta(days=idx)
-            sched_dt = datetime.datetime.combine(target_day, datetime.time(22, 0, 0))
+
+        elif time_slot in HOURLY_MAP:
+            interval = HOURLY_MAP[time_slot]
+            sched_dt = base_time + datetime.timedelta(hours=idx * interval)
             sched_time = sched_dt.isoformat()
-        elif time_slot == "daily_8pm":
-            target_day = base_time.date() + datetime.timedelta(days=idx)
-            sched_dt = datetime.datetime.combine(target_day, datetime.time(20, 0, 0))
+
+        elif time_slot in DAILY_HOUR_MAP:
+            target_hour = DAILY_HOUR_MAP[time_slot]
+            # If today's target hour has already passed and no explicit future start was given, start tomorrow
+            day_offset = idx
+            if not has_explicit_start and base_time.hour >= target_hour:
+                day_offset += 1
+            target_day = base_time.date() + datetime.timedelta(days=day_offset)
+            sched_dt = datetime.datetime.combine(target_day, datetime.time(target_hour, 0, 0))
             sched_time = sched_dt.isoformat()
+
+        elif time_slot == "daily_2x":
+            # 2 videos per day at 12:00 PM and 8:00 PM
+            slots = [12, 20]
+            day_num = idx // 2
+            slot_idx = idx % 2
+            target_hour = slots[slot_idx]
+            day_offset = day_num
+            if not has_explicit_start and idx == 0 and base_time.hour >= slots[0]:
+                if base_time.hour >= slots[1]:
+                    day_offset += 1
+                else:
+                    target_hour = slots[1]
+            target_day = base_time.date() + datetime.timedelta(days=day_offset)
+            sched_dt = datetime.datetime.combine(target_day, datetime.time(target_hour, 0, 0))
+            sched_time = sched_dt.isoformat()
+
+        elif time_slot == "daily_3x":
+            # 3 videos per day at 9:00 AM, 3:00 PM, and 9:00 PM
+            slots = [9, 15, 21]
+            day_num = idx // 3
+            slot_idx = idx % 3
+            target_hour = slots[slot_idx]
+            target_day = base_time.date() + datetime.timedelta(days=day_num)
+            sched_dt = datetime.datetime.combine(target_day, datetime.time(target_hour, 0, 0))
+            sched_time = sched_dt.isoformat()
+
+        elif time_slot == "custom" and custom_interval_hours:
+            sched_dt = base_time + datetime.timedelta(hours=idx * custom_interval_hours)
+            sched_time = sched_dt.isoformat()
+
         else:
-            sched_time = (base_time + datetime.timedelta(hours=idx * 4)).isoformat()
+            interval = custom_interval_hours or 4.0
+            sched_dt = base_time + datetime.timedelta(hours=idx * interval)
+            sched_time = sched_dt.isoformat()
 
         import uuid
         q_id = f"q_{uuid.uuid4().hex[:8]}"
@@ -97,21 +162,22 @@ def process_queue_item(item: Dict[str, Any]) -> Dict[str, Any]:
                 credentials_json=channel_creds
             )
 
-        if res.get("success"):
+        if res.get("success") and res.get("mode") == "live":
             update_publish_queue_status(
                 q_id,
                 status="published",
                 external_url=res.get("url"),
-                log_message=f"Published successfully ({res.get('mode')})"
+                log_message=f"Live post uploaded successfully: {res.get('url')}"
             )
             return {"status": "published", "result": res}
         else:
+            err_msg = res.get("error") or "Upload could not be verified"
             update_publish_queue_status(
                 q_id,
                 status="failed",
-                log_message=res.get("error", "Unknown upload error")
+                log_message=err_msg
             )
-            return {"status": "failed", "error": res.get("error")}
+            return {"status": "failed", "error": err_msg}
 
     except Exception as e:
         logger.error(f"Error processing queue item {q_id}: {e}")

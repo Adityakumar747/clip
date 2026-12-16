@@ -34,7 +34,25 @@ def upload_youtube_short(
             from google.oauth2.credentials import Credentials
 
             creds_data = json.loads(credentials_json)
-            creds = Credentials.from_authorized_user_info(creds_data)
+            creds = None
+            try:
+                creds = Credentials.from_authorized_user_info(creds_data)
+            except Exception:
+                # Direct format fallback
+                creds = Credentials(
+                    token=creds_data.get("token") or creds_data.get("access_token"),
+                    refresh_token=creds_data.get("refresh_token"),
+                    token_uri=creds_data.get("token_uri", "https://oauth2.googleapis.com/token"),
+                    client_id=creds_data.get("client_id"),
+                    client_secret=creds_data.get("client_secret"),
+                    scopes=creds_data.get("scopes", ["https://www.googleapis.com/auth/youtube.upload"])
+                )
+
+            # Auto-refresh token if expired
+            if creds and creds.expired and creds.refresh_token:
+                from google.auth.transport.requests import Request
+                creds.refresh(Request())
+
             youtube = build("youtube", "v3", credentials=creds)
 
             body = {
@@ -74,15 +92,9 @@ def upload_youtube_short(
                 "mode": "live_error"
             }
 
-    # Sandbox / Demo Mode (for instant testing without needing immediate Google Cloud OAuth setup)
-    import hashlib
-    simulated_id = hashlib.md5(video_path.encode()).hexdigest()[:11]
+    # If no credentials provided, return clear error directing user to authenticate
     return {
-        "success": True,
-        "video_id": simulated_id,
-        "url": f"https://youtube.com/shorts/{simulated_id}",
-        "status": privacy,
-        "mode": "sandbox_verified",
-        "title": final_title,
-        "note": "Sandbox verified. Add Google OAuth credentials in Account Manager for 1-click live publishing."
+        "success": False,
+        "error": "Channel not connected to YouTube. Click the 🔑 key icon on your channel in the studio and select '1-Click Google Sign-In' to authorize your channel.",
+        "mode": "unauthenticated"
     }
