@@ -28,7 +28,25 @@ frontend/.env.production.local
 frontend/tsconfig.tsbuildinfo
 
 # Media and Temp
+video-projects/**/media/
+video-projects/**/renders/
+video-projects/**/qa/
+*.part
 *.mp4
+!backend/assets/demo/creator.mp4
+backend/models/voices/
+backend/assets/demo/voice.*
+backend/assets/demo/edit/
+!frontend/public/looks/*.mp4
+!frontend/public/pack-previews/*.mp4
+!frontend/public/creator-showcase.mp4
+!backend/assets/broll/typing_keyboard_coding_laptop.mp4
+!backend/assets/broll/camera_photography_photo_lens.mp4
+!backend/assets/broll/sunset_sun_sunlight_evening.mp4
+!backend/assets/broll/city_skyline_urban_night.mp4
+!backend/assets/broll/motorcycle_road_bike_motorbike.mp4
+!backend/assets/demo/modern-templates.mp4
+backend/models/rvm.onnx
 *.mov
 *.mkv
 *.webm

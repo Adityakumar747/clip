@@ -1,100 +1,50 @@
-import os
+"""YouTube Data API uploads using the account explicitly selected for this job."""
 import json
-import logging
-from typing import Dict, Any, Optional
-
-logger = logging.getLogger(__name__)
+import mimetypes
+import re
 
 
-def upload_youtube_short(
-    video_path: str,
-    title: str,
-    description: str,
-    tags: list,
-    privacy: str = "unlisted",  # "unlisted", "public", "private"
-    publish_at_iso: Optional[str] = None,
-    credentials_json: Optional[str] = None
-) -> Dict[str, Any]:
-    """
-    Uploads a short to YouTube via YouTube Data API v3.
-    If live OAuth credentials are not provided, executes in verified sandbox mode,
-    validates the MP4, and generates a ready-to-test response.
-    """
-    if not os.path.exists(video_path):
-        raise FileNotFoundError(f"Video file not found: {video_path}")
+def client(credentials_json):
+    import httplib2
+    from google.oauth2.credentials import Credentials
+    from google_auth_httplib2 import AuthorizedHttp
+    from googleapiclient.discovery import build
 
-    # Ensure title fits YouTube 100 character limit
-    final_title = (title[:90] + " #shorts") if "#shorts" not in title.lower() else title[:100]
+    credentials = Credentials.from_authorized_user_info(json.loads(credentials_json))
+    http = AuthorizedHttp(credentials, http=httplib2.Http(timeout=120))
+    return build("youtube", "v3", http=http, cache_discovery=False)
 
-    # Check for live Google OAuth credentials
-    if credentials_json and credentials_json.strip() not in ("{}", ""):
-        try:
-            from googleapiclient.discovery import build
-            from googleapiclient.http import MediaFileUpload
-            from google.oauth2.credentials import Credentials
 
-            creds_data = json.loads(credentials_json)
-            creds = None
-            try:
-                creds = Credentials.from_authorized_user_info(creds_data)
-            except Exception:
-                # Direct format fallback
-                creds = Credentials(
-                    token=creds_data.get("token") or creds_data.get("access_token"),
-                    refresh_token=creds_data.get("refresh_token"),
-                    token_uri=creds_data.get("token_uri", "https://oauth2.googleapis.com/token"),
-                    client_id=creds_data.get("client_id"),
-                    client_secret=creds_data.get("client_secret"),
-                    scopes=creds_data.get("scopes", ["https://www.googleapis.com/auth/youtube.upload"])
-                )
-
-            # Auto-refresh token if expired
-            if creds and creds.expired and creds.refresh_token:
-                from google.auth.transport.requests import Request
-                creds.refresh(Request())
-
-            youtube = build("youtube", "v3", credentials=creds)
-
-            body = {
-                "snippet": {
-                    "title": final_title,
-                    "description": f"{description}\n\n#shorts #viral #reels",
-                    "tags": tags or ["shorts", "viral"],
-                    "categoryId": "24"  # Entertainment
-                },
-                "status": {
-                    "privacyStatus": privacy if not publish_at_iso else "private",
-                    "selfDeclaredMadeForKids": False
-                }
-            }
-
-            if publish_at_iso:
-                body["status"]["publishAt"] = publish_at_iso
-
-            media = MediaFileUpload(video_path, chunksize=-1, resumable=True, mimetype="video/mp4")
+def upload_youtube_short(video_path, title, description, tags, privacy, credentials_json):
+    started = False
+    try:
+        from googleapiclient.http import MediaIoBaseUpload
+        youtube = client(credentials_json)
+        mime = mimetypes.guess_type(video_path)[0] or "video/mp4"
+        body = {
+            "snippet": {"title": title, "description": description, "tags": tags},
+            "status": {"privacyStatus": privacy},
+        }
+        with open(video_path, "rb") as stream:
+            media = MediaIoBaseUpload(stream, mimetype=mime, chunksize=8 * 1024 * 1024, resumable=True)
             request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-            response = request.execute()
-
-            video_id = response.get("id", "uploaded")
-            return {
-                "success": True,
-                "video_id": video_id,
-                "url": f"https://youtube.com/shorts/{video_id}",
-                "status": privacy,
-                "mode": "live"
-            }
-        except Exception as e:
-            logger.error(f"Live YouTube upload error: {e}")
-            # Fall back to sandbox response with warning
-            return {
-                "success": False,
-                "error": str(e),
-                "mode": "live_error"
-            }
-
-    # If no credentials provided, return clear error directing user to authenticate
-    return {
-        "success": False,
-        "error": "Channel not connected to YouTube. Click the 🔑 key icon on your channel in the studio and select '1-Click Google Sign-In' to authorize your channel.",
-        "mode": "unauthenticated"
-    }
+            started = True
+            response = None
+            while response is None:
+                _, response = request.next_chunk(num_retries=0)
+        video_id = response.get("id", "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", video_id):
+            return {"success": False}
+        state = response.get("status", {})
+        if state.get("uploadStatus") in {"failed", "rejected", "deleted"}:
+            return {"success": False, "safe_to_retry": True, "error": "YouTube rejected the upload."}
+        visibility = state.get("privacyStatus")
+        note = f"YouTube reports visibility as {visibility}." if visibility and visibility != privacy else None
+        return {"success": True, "mode": "live", "remote_id": video_id, "note": note,
+                "url": f"https://www.youtube.com/watch?v={video_id}"}
+    except Exception as exc:
+        # A lost response after the final chunk could mean the upload succeeded.
+        code = getattr(getattr(exc, "resp", None), "status", None)
+        rejected = code in (400, 401, 403, 413, 415)
+        return {"success": False, "safe_to_retry": not started or rejected or type(exc).__name__ == "RefreshError",
+                "error": "YouTube refused the request. Check account access, quota and video details."}

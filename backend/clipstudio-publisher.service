@@ -1,0 +1,18 @@
+[Unit]
+Description=ClipStudio publisher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=clipstudio
+WorkingDirectory=/opt/clipstudio/backend
+ExecStart=/opt/clipstudio/backend/venv/bin/python publish_worker.py --run
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

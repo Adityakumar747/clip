@@ -1,5 +1,7 @@
 # AI Clipping Agent - Master Execution Plan & Project State
 
+> **17 December 2026 planning update** — See the [ClipStudio product and delivery plan](docs/plan/README.md) for the current audit, mascot and UI proposal, and implementation order. The checklist below records the original milestone. The new roadmap is proposed work.
+
 > **IMPORTANT FOR MODEL/SESSION SWITCHING:**
 > This file contains the complete blueprint, project state, task progress, and architecture decisions.
 > Whenever a new session or model takes over, **READ THIS FILE FIRST** to resume work seamlessly without asking the user to repeat instructions or re-implement past steps.

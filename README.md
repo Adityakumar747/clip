@@ -1,4 +1,14 @@
-# AI Clipping Agent
+# ClipStudio
+
+[Start the local studio](docs/plan/local-studio.md) · [Connect a channel and schedule uploads](docs/plan/publishing.md) · [Design and engineering plan](docs/plan/README.md)
+
+Use **Find clips** to select highlights from a longer video or **Auto Edit** to work with a whole take. Open the sample to compare the source with an edited short. The local API is for a trusted single-user machine. Keep it on loopback.
+
+## Earlier project notes
+
+The older deployment notes below describe the original prototype. Follow the linked local guide for the current app, setup, languages and account controls.
+
+### AI Clipping Agent
 
 Full-stack AI vertical video clipping & reframing web app powered by **Next.js**, **FastAPI**, **Groq API** (`llama-3.3-70b-versatile`), **Faster-Whisper**, **MediaPipe**, and **FFmpeg**.
 

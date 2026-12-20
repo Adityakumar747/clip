@@ -1,10 +1,11 @@
 'use client';
+import './editor.css';
 
 import React from 'react';
-import { JobStatusResponse, ClipMeta, API_BASE_URL } from '@/lib/constants';
+import { JobStatusResponse, API_BASE_URL } from '@/lib/constants';
 import { resumeJob } from '@/lib/api';
 import {
-  Loader2, AlertTriangle, CheckCircle2, Download, ShieldCheck, Play, Sparkles,
+  Loader2, AlertTriangle, CheckCircle2, Download, ShieldCheck, Sparkles,
   Film, ArrowRight, RotateCw, Layers, Square, PlusCircle, XCircle
 } from 'lucide-react';
 
@@ -15,7 +16,7 @@ interface Props {
   onCancelAndReset?: () => void;
 }
 
-const ACTIVE_STATUSES = new Set(['pending', 'downloading', 'transcribing', 'selecting_clips', 'rendering']);
+const ACTIVE_STATUSES = new Set(['pending', 'downloading', 'transcribing', 'selecting_clips', 'rendering', 're_rendering']);
 
 export default function JobProgress({ jobData, onOpenStudio, onResumeJob, onCancelAndReset }: Props) {
   const [isResuming, setIsResuming] = React.useState(false);
@@ -28,8 +29,8 @@ export default function JobProgress({ jobData, onOpenStudio, onResumeJob, onCanc
   const steps = [
     { id: 'downloading', label: 'Downloading' },
     { id: 'transcribing', label: 'Transcribing' },
-    { id: 'selecting_clips', label: 'Finding Moments' },
-    { id: 'rendering', label: 'Rendering Clips' },
+    { id: 'selecting_clips', label: 'Planning edits' },
+    { id: 'rendering', label: 'Rendering clips' },
     { id: 'done', label: 'Complete' },
   ];
 
@@ -37,7 +38,7 @@ export default function JobProgress({ jobData, onOpenStudio, onResumeJob, onCanc
     return steps.findIndex((s) => s.id === status);
   };
 
-  const currentIndex = getStepIndex(jobData.status);
+  const currentIndex = getStepIndex(jobData.status === 're_rendering' ? 'rendering' : jobData.status);
   const readyClips = jobData.clips || [];
 
   const handleResume = async () => {
@@ -46,8 +47,8 @@ export default function JobProgress({ jobData, onOpenStudio, onResumeJob, onCanc
     try {
       await resumeJob(jobData.job_id);
       if (onResumeJob) onResumeJob();
-    } catch (err: any) {
-      setResumeError(err.message || 'Failed to resume job');
+    } catch (err: unknown) {
+      setResumeError(err instanceof Error ? err.message : 'Failed to resume job');
     } finally {
       setIsResuming(false);
     }
@@ -61,14 +62,14 @@ export default function JobProgress({ jobData, onOpenStudio, onResumeJob, onCanc
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-8">
+    <div className="cs-themed max-w-4xl mx-auto space-y-8">
       <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-8">
 
         {/* Header with Stop button */}
         <div className="flex items-start justify-between gap-4">
           <div className="text-left space-y-1">
             <h2 className="text-2xl font-black tracking-tight text-zinc-100">
-              {isCancelled ? 'Process Stopped' : 'Processing Video & Crafting Viral Clips'}
+              {isCancelled ? 'Process Stopped' : 'Processing your video'}
             </h2>
             <p className="text-sm text-zinc-400">
               Job ID: <span className="font-mono text-purple-400">{jobData.job_id}</span>
@@ -193,7 +194,7 @@ export default function JobProgress({ jobData, onOpenStudio, onResumeJob, onCanc
               <div className="text-xs text-zinc-500 mt-0.5">
                 {readyClips.length > 0
                   ? `${readyClips.length} clip${readyClips.length > 1 ? 's' : ''} ready now. You can preview or download below while remaining clips render!`
-                  : 'Please wait, AI pipeline is processing video in safe checkpointed stages...'}
+                  : 'Your progress is saved. Reopen this video from Projects.'}
               </div>
             </div>
             {/* Inline stop button in status bar for extra discoverability */}
@@ -332,7 +333,7 @@ export default function JobProgress({ jobData, onOpenStudio, onResumeJob, onCanc
                       <Film className="w-3.5 h-3.5" /> Clip #{clip.clip_index || idx + 1}
                     </span>
                     <span className="text-[10px] bg-emerald-950/60 text-emerald-300 border border-emerald-800/60 px-2 py-0.5 rounded-full font-bold">
-                      {clip.score}/10 viral
+                      {clip.score == null ? "Auto Edit" : clip.score + "/10 viral"}
                     </span>
                   </div>
                   <h4 className="text-sm font-bold text-zinc-100 line-clamp-2 leading-snug">

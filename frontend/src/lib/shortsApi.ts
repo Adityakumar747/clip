@@ -80,15 +80,23 @@ export interface ChannelItem {
   name: string;
   niche: string;
   target_audience: string;
-  credentials_json?: string;
+  configured: boolean;
   is_active: number;
   created_at: string;
 }
 
 export interface SchedulerStatus {
+  worker_stale: boolean;
+  last_tick: string | null;
+  standalone_online?: boolean;
+  standalone_tick?: string | null;
+  missed_count: number;
+  missed_ids: string[];
+  upload_disabled: boolean;
   active: boolean;
   mode: string;
   pending_count: number;
+  draft_count: number;
   published_count: number;
   failed_count: number;
   uploading_count: number;
@@ -105,10 +113,15 @@ export interface QueueItem {
   platform: 'youtube' | 'instagram';
   privacy: 'unlisted' | 'public' | 'private';
   scheduled_time?: string;
-  status: 'pending' | 'uploading' | 'published' | 'failed';
+  timezone?: string;
+  channel_name?: string;
+  approved: number;
+  published_at?: string;
+  status: 'pending' | 'uploading' | 'published' | 'failed' | 'uncertain';
   external_url?: string;
   log_message?: string;
   video_title?: string;
+  post_copy?: string | null;
   language?: string;
   niche?: string;
   created_at: string;
@@ -168,7 +181,7 @@ export async function renderShortsVideo(payload: RenderShortsPayload): Promise<R
 
 export async function fetchRenderedVideos(): Promise<RenderedVideo[]> {
   const res = await fetch(`${API_BASE_URL}/api/rendered-videos`);
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error('Cannot load the media library.');
   const data = await res.json();
   return data.videos || [];
 }
@@ -200,18 +213,19 @@ export async function fetchAvailableVoices(): Promise<Record<string, VoiceItem>>
 
 export async function fetchChannels(): Promise<ChannelItem[]> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/channels`);
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error('Cannot load accounts.');
   const data = await res.json();
   return data.channels || [];
 }
 
-export async function createChannel(channel: Partial<ChannelItem>): Promise<string> {
+export async function createChannel(channel: Partial<ChannelItem> & {credentials?: Record<string, string>}): Promise<string> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/channels`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(channel),
   });
   const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Cannot add account.');
   return data.channel_id;
 }
 
@@ -227,7 +241,7 @@ export async function deleteChannel(channelId: string): Promise<void> {
 
 export async function updateChannel(
   channelId: string,
-  updates: Partial<ChannelItem> & { credentials?: any }
+  updates: Partial<ChannelItem> & { credentials?: Record<string, string> }
 ): Promise<void> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/channels/${channelId}`, {
     method: 'PUT',
@@ -240,10 +254,11 @@ export async function updateChannel(
   }
 }
 
-export async function startYouTubeOAuth(channelId?: string): Promise<{ status: string; message: string }> {
-  const url = channelId
-    ? `${API_BASE_URL}/api/publisher/youtube/start-oauth?channel_id=${channelId}`
-    : `${API_BASE_URL}/api/publisher/youtube/start-oauth`;
+export async function startYouTubeOAuth(channelId?: string, analytics=false): Promise<{ status: string; message: string }> {
+  const params=new URLSearchParams();
+  if(channelId)params.set('channel_id',channelId);
+  if(analytics)params.set('analytics','true');
+  const url=API_BASE_URL+'/api/publisher/youtube/start-oauth?'+params;
   const res = await fetch(url, { method: 'POST' });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Failed to start OAuth' }));
@@ -258,28 +273,64 @@ export async function startYouTubeOAuth(channelId?: string): Promise<{ status: s
 
 export async function fetchPublishQueue(): Promise<QueueItem[]> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/queue`);
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error('Cannot load the queue.');
   const data = await res.json();
   return data.queue || [];
 }
 
 export async function fetchSchedulerStatus(): Promise<SchedulerStatus> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/scheduler-status`);
-  if (!res.ok) {
-    return {
-      active: false,
-      mode: 'offline',
-      pending_count: 0,
-      published_count: 0,
-      failed_count: 0,
-      uploading_count: 0,
-      next_scheduled_time: null,
-      next_video_title: null,
-      next_platform: null,
-      seconds_until_next: null,
-    };
-  }
+  if (!res.ok) throw new Error('Cannot load automation status.');
   return res.json();
+}
+
+export async function setAutomation(enabled: boolean): Promise<SchedulerStatus> {
+  const res = await fetch(`${API_BASE_URL}/api/publisher/automation`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
+  });
+  if (!res.ok) throw new Error('Cannot change automation.');
+  return res.json();
+}
+
+export interface ChannelRules {
+  weekdays: number[];
+  hours: number[];
+  daily_cap: number;
+  min_gap: number;
+  timezone: string;
+  visibility: QueueItem['privacy'];
+}
+
+export interface PostingPlan {
+  dates: string[];
+  timezone: string;
+  one_time: boolean;
+}
+
+async function calendarRequest<T>(path:string,method = 'GET',body?:object | null): Promise<T> {
+  const res=await fetch(API_BASE_URL+'/api/publisher/'+path,{
+    method,cache:'no-store',
+    ...(method==='GET'?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+  });
+  const result=await res.json();
+  if(!res.ok) throw Error(typeof result.detail==='string'? result.detail:'Check the dates, time zone and posting limits.');
+  return result;
+}
+
+export function readRules(channel:string){
+  return calendarRequest<ChannelRules | null>('rules/'+encodeURIComponent(channel));
+}
+
+export function saveRules(channel:string,policy:ChannelRules | null){
+  return calendarRequest<ChannelRules | null>('rules/'+encodeURIComponent(channel),'PUT',policy);
+}
+
+export function planPosts(channel:string,body:{count:number;start?:string;missed?:string[];confirm?:string[]}){
+  return calendarRequest<PostingPlan>('rules/'+encodeURIComponent(channel)+'/preview','POST',body);
+}
+
+export function setSnapshotSampling(enabled:boolean){
+  return calendarRequest<{enabled:boolean}>('snapshots','PUT',{enabled});
 }
 
 export async function scheduleBulkUpload(
@@ -289,7 +340,10 @@ export async function scheduleBulkUpload(
   privacy: 'unlisted' | 'public' | 'private' = 'unlisted',
   timeSlot: string = 'daily_10pm',
   startDateIso?: string,
-  customIntervalHours?: number
+  customIntervalHours?: number,
+  approved = false,
+  plan?: PostingPlan,
+  copy?: Record<string,string>
 ): Promise<string[]> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/queue`, {
     method: 'POST',
@@ -302,9 +356,14 @@ export async function scheduleBulkUpload(
       time_slot: timeSlot,
       start_date_iso: startDateIso,
       custom_interval_hours: customIntervalHours,
+      timezone_name: plan?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+      planned_times: plan?.dates,
+      post_copy: copy,
+      approved,
     }),
   });
   const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Cannot add to queue.');
   return data.queue_ids || [];
 }
 
@@ -318,14 +377,16 @@ export async function deleteQueueItem(queueId: string): Promise<void> {
   }
 }
 
-export async function runSingleQueueUpload(queueId: string): Promise<any> {
+export async function runSingleQueueUpload(queueId: string): Promise<{result:{status:string;error?:string}}> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/queue/${queueId}/run`, {
-    method: 'POST',
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({confirmed: true}),
   });
-  return res.json();
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Cannot upload this video.');
+  return data;
 }
 
-export async function runAllDueUploads(): Promise<any> {
+export async function runAllDueUploads(): Promise<{executed_count:number;results:unknown[]}> {
   const res = await fetch(`${API_BASE_URL}/api/publisher/run-all-due`, {
     method: 'POST',
   });
@@ -411,7 +472,7 @@ export async function importZipToPublisher(
     platform: string;
     privacy: string;
   }
-): Promise<{ imported_count: number; videos: any[]; errors: any[] }> {
+): Promise<{ imported_count: number; videos: {video_id:string;title:string}[]; errors: {file:string;error:string}[] }> {
   const formData = new FormData();
   formData.append('file', file);
   formData.append('niche', options.niche);
@@ -448,7 +509,7 @@ export async function uploadDirectVideos(
   status: string;
   imported_count: number;
   videos: { video_id: string; title: string; filename: string; duration: number; url: string }[];
-  errors: any[];
+  errors: {file:string;error:string}[];
   scheduled_queue_ids: string[];
 }> {
   const formData = new FormData();

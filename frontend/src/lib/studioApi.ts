@@ -11,6 +11,10 @@ import {
 // ── Types ──────────────────────────────────────────────────────────────────
 
 export interface ReRenderPayload {
+  batch_fields?: string[];
+  aspect_ratio?: '9:16'|'4:5'|'1:1'|'16:9';
+  split_left_x?: number;
+  split_right_x?: number;
   subtitle_style?: string;
   color_filter?: string;
   music_preset?: string;
@@ -122,6 +126,19 @@ export interface UploadMusicResult {
   filename: string;
   music_path: string;
   size_bytes: number;
+}
+
+export async function uploadBroll(file: File): Promise<{
+  filepath: string; filename: string; duration: number; url: string;
+}> {
+  const body = new FormData();
+  body.append('file', file);
+  const res = await fetch(`${API_BASE_URL}/api/upload-broll`, { method: 'POST', body });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Could not upload this video.');
+  }
+  return res.json();
 }
 
 // ── API Helpers ────────────────────────────────────────────────────────────

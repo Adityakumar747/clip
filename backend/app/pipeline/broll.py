@@ -1,20 +1,63 @@
 import os
+from pathlib import Path
 import re
 import json
 import logging
 import requests
 from typing import List, Dict, Any, Optional
 from app.config import settings
+from app.privacy import is_local
 
 logger = logging.getLogger(__name__)
 
-BROLL_CACHE_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "storage", "broll_cache")
-)
-
-
 def _slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")[:48] or "broll"
+
+
+_STOCK_GROUPS = (
+    "keyboard keyboards कीबोर्ड", "laptop laptops लैपटॉप", "code coding programmer कोडिंग",
+    "typing टाइपिंग", "camera cameras कैमरा कैमरे", "photo photos photography photograph photographs photographer photographers tasveer तस्वीर फोटो",
+    "city cities शहर शहरों shehar shahar", "bike bikes बाइक मोटरसाइकिल motorcycle motorcycles",
+    "road roads सड़क सड़क sadak", "sun sunshine sunlight धूप dhoop सूरज suraj",
+    "sunset सूर्यास्त शाम shaam", "fitness workout workouts exercise gym जिम फिटनेस कसरत",
+    "budget budgeting budgets बजट", "mumbai मुंबई मुम्बई", "education padhai पढ़ाई शिक्षा",
+)
+_STOCK_ALIASES = {k: group.split()[0] for group in _STOCK_GROUPS for k in group.split()}
+
+
+def _stock_terms(text):
+    return {_STOCK_ALIASES.get(w, w) for w in re.findall(
+        r"[a-z0-9]+|[\u0900-\u0963\u0966-\u097f]+", text.casefold()) if len(w)>1}
+
+
+def local_queries(segments, start, end, limit):
+    """Prioritize explicitly licensed user shots. Never infer a location from 'city'."""
+    from app.pipeline.broll_catalog import library
+    assets = library()
+    folder = Path(__file__).resolve().parents[2] / "assets" / "broll"
+    for src in sorted(folder.glob("*.mp4")):
+        if re.fullmatch(r"[\w-]+\.mp4", src.name) and not src.is_symlink():
+            assets.append({"tags":src.stem.replace("_"," "), "filepath":str(src),
+                           "url":"/api/broll/"+src.name, "credit":"Bundled cutaway · "+src.name})
+    mentioned = {}
+    for seg in segments:
+        if seg.get("end", seg["start"]+1) <= start or seg["start"] >= end:
+            continue
+        for word in seg.get("words") or [{"word":seg["text"], "start":max(start,seg["start"])}]:
+            if start <= word["start"] < end:
+                for tag in _stock_terms(word["word"]):
+                    mentioned.setdefault(tag, word["start"]-start)
+    hits = []
+    for asset in assets:
+        matches = _stock_terms(asset["tags"]) & mentioned.keys()
+        if matches:
+            hits.append({"at":min(mentioned[tag] for tag in matches), "query":asset["tags"],
+                         "layout":"fullscreen", "local":asset})
+    spaced = []
+    for hit in sorted(hits,key=lambda q:q["at"]):
+        if not spaced or hit["at"]-spaced[-1]["at"]>=2.8:
+            spaced.append(hit)
+    return spaced[:limit]
 
 
 def extract_broll_queries(
@@ -36,7 +79,7 @@ def extract_broll_queries(
             if txt:
                 lines.append({"t": round(max(0.0, s - clip_start), 2), "text": txt})
 
-    if not lines:
+    if is_local() or not lines or not settings.PEXELS_API_KEY:
         return []
 
     prompt = f"""Pick {max_queries} short visual B-roll moments for this video clip.
@@ -91,12 +134,19 @@ Lines:
         if out:
             return out
 
-    # Simple fallback if LLM unavailable
-    dur = max(4.0, clip_end - clip_start)
-    return [
-        {"at": round(dur * 0.25, 2), "query": "creator studio microphone", "layout": "card"},
-        {"at": round(dur * 0.65, 2), "query": "modern city lights", "layout": "split"},
-    ][:max_queries]
+    # Only use visual concepts mentioned by the speaker.
+    terms = {"laptop":"typing laptop","phone":"using phone","coding":"computer code",
+             "office":"office desk","coffee":"coffee cup","money":"counting money",
+             "travel":"airport travel","camera":"camera lens","train":"train station",
+             "workout":"gym exercise","study":"reading books","market":"market chart",
+             "paise":"counting money","पैसे":"counting money","किताब":"reading books"}
+    out = []
+    for line in lines:
+        for token, query in terms.items():
+            if token in line["text"].lower() and not any(x["query"]==query for x in out):
+                out.append({"at":line["t"],"query":query,"layout":"card"})
+                break
+    return out[:max_queries]
 
 
 def fetch_pexels_broll_clip(query: str) -> Optional[Dict[str, str]]:
@@ -104,10 +154,13 @@ def fetch_pexels_broll_clip(query: str) -> Optional[Dict[str, str]]:
     Fetches & caches a vertical HD stock clip from Pexels Free Video API.
     Returns {"filepath": ..., "url": "/api/broll/<filename>"} or None if unavailable.
     """
-    os.makedirs(BROLL_CACHE_DIR, exist_ok=True)
+    if is_local():
+        return None
+    cache = os.path.join(settings.STORAGE_DIR, "broll_cache")
+    os.makedirs(cache, exist_ok=True)
     slug = _slugify(query)
     cached_name = f"pexels_{slug}.mp4"
-    cached_path = os.path.join(BROLL_CACHE_DIR, cached_name)
+    cached_path = os.path.join(cache, cached_name)
 
     if os.path.exists(cached_path) and os.path.getsize(cached_path) > 10000:
         return {"filepath": cached_path, "url": f"/api/broll/{cached_name}"}

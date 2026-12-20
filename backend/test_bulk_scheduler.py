@@ -1,129 +1,128 @@
-import os
-import sys
-import io
+"""Offline checks. No provider account, server startup or user database required."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from datetime import datetime, timezone
 import json
-import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch, MagicMock
+
 from fastapi.testclient import TestClient
 
+from app import db
+from app.config import settings
 from app.main import app
-from app.db import get_db_connection
-
-client = TestClient(app)
+from app.pipeline.publisher import scheduler, instagram, youtube
 
 
-def test_publisher_and_bulk_scheduler():
-    print("\n--- 1. Testing GET /api/publisher/scheduler-status ---")
-    resp = client.get("/api/publisher/scheduler-status")
-    assert resp.status_code == 200, f"Failed: {resp.text}"
-    status_data = resp.json()
-    print(f"[OK] Scheduler Status: active={status_data.get('active')}, pending={status_data.get('pending_count')}")
+class PublishingTests(TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(TemporaryDirectory()))
+        stack.enter_context(patch.object(settings, "STORAGE_DIR", str(root)))
+        stack.enter_context(patch.object(db, "DB_PATH", str(root / "test.db")))
+        self.upload = stack.enter_context(patch.object(scheduler, "upload_youtube_short"))
+        self.upload.return_value = {"success": True, "mode": "live", "remote_id": "example"}
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        self.path = root / "rendered_shorts" / "clip.mp4"
+        self.path.parent.mkdir()
+        self.path.write_bytes(b"local video")
+        self.video = db.save_rendered_video("test", "hi", "Test", "", str(self.path), 10, "test", [], {})
+        self.channel = db.save_channel("youtube", "Sample", credentials={
+            "client_id": "test", "client_secret": "test", "refresh_token": "sensitive"})
+        self.request = {"video_ids": [self.video], "channel_id": self.channel, "time_slot": "immediate",
+                        "approved": True}
 
-    print("\n--- 2. Testing Channel Creation & Update ---")
-    create_resp = client.post("/api/publisher/channels", json={
-        "platform": "youtube",
-        "name": "Test Viral Channel",
-        "niche": "story",
-        "target_audience": "US",
-        "credentials": {}
-    })
-    assert create_resp.status_code == 200
-    ch_id = create_resp.json()["channel_id"]
-    print(f"[OK] Created channel: {ch_id}")
+    def schedule(self):
+        result = self.client.post("/api/publisher/queue", json=self.request)
+        self.assertEqual(200, result.status_code, result.text)
+        return result.json()["queue_ids"][0]
 
-    # Test update channel with credentials
-    update_resp = client.put(f"/api/publisher/channels/{ch_id}", json={
-        "name": "Test Viral Channel Updated",
-        "credentials": {
-            "client_id": "mock_client_id.apps.googleusercontent.com",
-            "client_secret": "mock_secret",
-            "refresh_token": "mock_refresh_token"
-        }
-    })
-    assert update_resp.status_code == 200
-    print(f"[OK] Updated channel credentials")
+    def test_opt_in_and_legacy(self):
+        self.assertNotIn("sensitive", self.client.get("/api/publisher/channels").text)
+        self.assertFalse(scheduler.get_status()["active"])
+        scheduler.schedule_bulk_videos([self.video], time_slot="immediate")
+        self.schedule()
+        self.assertEqual([], scheduler.run_due_scheduled_uploads())
+        self.client.post("/api/publisher/automation", json={"enabled": True}).raise_for_status()
+        self.assertEqual(1, len(scheduler.run_due_scheduled_uploads()))
+        self.assertEqual([], scheduler.run_due_scheduled_uploads())
+        self.assertEqual(1, scheduler.get_status()["draft_count"])
+        self.upload.assert_called_once()
 
-    # Verify channels list
-    list_ch = client.get("/api/publisher/channels").json()["channels"]
-    target_ch = next((c for c in list_ch if c["id"] == ch_id), None)
-    assert target_ch is not None
-    assert "mock_client_id" in target_ch.get("credentials_json", "")
-    print(f"[OK] Channel listed with updated credentials JSON verified")
+    def test_claim_and_duplicate(self):
+        qid = self.schedule()
+        self.assertEqual(400, self.client.post("/api/publisher/queue", json=self.request).status_code)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: scheduler.process_queue_item({"id": qid}, manual=True), range(4)))
+        self.assertEqual(1, sum(x["status"] == "published" for x in results))
+        self.upload.assert_called_once()
 
-    print("\n--- 3. Testing Direct PC Video Upload (/api/publisher/upload-videos) ---")
-    # Generate dummy MP4 bytes
-    fake_video_bytes1 = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41" + b"\x00" * 1024
-    fake_video_bytes2 = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41" + b"\x00" * 2048
+    def test_modified_video_refused(self):
+        qid = self.schedule()
+        self.path.write_bytes(b"edited")
+        result = scheduler.process_queue_item({"id": qid}, manual=True)
+        self.assertEqual("failed", result["status"])
+        self.upload.assert_not_called()
 
-    files = [
-        ("files", ("my_reel_1.mp4", fake_video_bytes1, "video/mp4")),
-        ("files", ("awesome_short_2.mov", fake_video_bytes2, "video/quicktime")),
-    ]
-    data = {
-        "niche": "motivation",
-        "language": "en",
-        "channel_id": ch_id,
-        "platform": "youtube",
-        "privacy": "unlisted",
-        "auto_schedule": "false"
-    }
+    def test_timezone_and_future(self):
+        with patch.object(scheduler, "_now", return_value=datetime(2026, 1, 1, tzinfo=timezone.utc)):
+            self.assertEqual("2026-01-01T16:30:00+00:00", scheduler.slots(1, "daily_10pm")[0])
+            self.assertRaises(ValueError, scheduler.slots, 2, "custom", None, -3)
+            self.request["time_slot"] = "daily_10pm"
+            self.schedule()
+            scheduler.set_enabled(True)
+            self.assertEqual([], scheduler.run_due_scheduled_uploads())
 
-    upload_resp = client.post("/api/publisher/upload-videos", files=files, data=data)
-    assert upload_resp.status_code == 200, f"Upload error: {upload_resp.text}"
-    upload_data = upload_resp.json()
-    assert upload_data["imported_count"] == 2
-    video_ids = [v["video_id"] for v in upload_data["videos"]]
-    print(f"[OK] Direct PC video upload succeeded. Uploaded IDs: {video_ids}")
+    def test_uncertain_no_repost(self):
+        self.upload.side_effect = TimeoutError("sensitive")
+        qid = self.schedule()
+        self.assertEqual(422, self.client.post(f"/api/publisher/queue/{qid}/run").status_code)
+        scheduler.set_enabled(True)
+        scheduler.run_due_scheduled_uploads()
+        self.assertEqual("uncertain", db.list_publish_queue()[0]["status"])
+        self.assertNotIn("sensitive", self.client.get("/api/publisher/queue").text)
+        self.assertEqual(400, self.client.post("/api/publisher/queue", json=self.request).status_code)
+        self.assertEqual([], scheduler.run_due_scheduled_uploads())
 
-    print("\n--- 4. Testing Bulk Scheduling with Time Frames ---")
-    # Test daily_10pm
-    sched_resp1 = client.post("/api/publisher/queue", json={
-        "video_ids": video_ids,
-        "platform": "youtube",
-        "channel_id": ch_id,
-        "privacy": "unlisted",
-        "time_slot": "daily_10pm"
-    })
-    assert sched_resp1.status_code == 200
-    q_ids1 = sched_resp1.json()["queue_ids"]
-    print(f"[OK] Scheduled {len(q_ids1)} items with daily_10pm: {q_ids1}")
+    def test_verified_metrics(self):
+        qid = self.schedule()
+        self.client.post(f"/api/publisher/queue/{qid}/run", json={"confirmed": True}).raise_for_status()
+        with patch.object(youtube, "client") as api:
+            api.return_value.videos.return_value.list.return_value.execute.return_value = {
+                "items": [{"id": "example", "statistics": {"viewCount": "75", "likeCount": "8"}}]}
+            self.assertEqual(1, self.client.post("/api/analytics/sync").json()["updated"])
+        data = self.client.get("/api/analytics/summary").json()
+        self.assertEqual(75, data["posts"][0]["metrics"]["views"])
+        self.assertIsNone(data["posts"][0]["metrics"]["comments"])
 
-    # Test every_2h
-    sched_resp2 = client.post("/api/publisher/queue", json={
-        "video_ids": video_ids,
-        "platform": "youtube",
-        "channel_id": ch_id,
-        "privacy": "unlisted",
-        "time_slot": "every_2h"
-    })
-    assert sched_resp2.status_code == 200
-    q_ids2 = sched_resp2.json()["queue_ids"]
-    print(f"[OK] Scheduled {len(q_ids2)} items with every_2h: {q_ids2}")
+    def test_instagram_wait_and_live_id(self):
+        def response(data):
+            obj = MagicMock()
+            obj.json.return_value = data
+            return obj
 
-    # Test daily_2x
-    sched_resp3 = client.post("/api/publisher/queue", json={
-        "video_ids": video_ids,
-        "platform": "youtube",
-        "channel_id": ch_id,
-        "privacy": "unlisted",
-        "time_slot": "daily_2x"
-    })
-    assert sched_resp3.status_code == 200
-    q_ids3 = sched_resp3.json()["queue_ids"]
-    print(f"[OK] Scheduled {len(q_ids3)} items with daily_2x: {q_ids3}")
+        credentials = json.dumps({"ig_user_id": "123", "access_token": "secret"})
+        with patch.object(instagram.httpx, "post") as post, patch.object(instagram, "get_media") as get:
+            post.side_effect = [response({"id": "12"}), response({"success": True}), response({"id": "1234"})]
+            get.side_effect = [{"status_code": "FINISHED"}, {"permalink": "https://www.instagram.com/reel/test/"}]
+            result = instagram.publish_instagram_reel(str(self.path), "Hello", credentials)
+            self.assertEqual("1234", result["remote_id"])
+            self.assertEqual({"creation_id": "12"}, post.call_args.kwargs["data"])
+            post.side_effect = [response({"id": "12"}), response({"success": True})]
+            get.side_effect = [{"status_code": "ERROR"}]
+            self.assertFalse(instagram.publish_instagram_reel(str(self.path), "Hello", credentials)["success"])
+            self.assertEqual(5, post.call_count)
 
-    print("\n--- 5. Testing Process Single Queue Upload ---")
-    run_resp = client.post(f"/api/publisher/queue/{q_ids1[0]}/run")
-    assert run_resp.status_code == 200
-    print(f"[OK] Queue item executed: {run_resp.json()}")
-
-    print("\n--- 6. Testing Scheduler Status after queue population ---")
-    status_resp2 = client.get("/api/publisher/scheduler-status").json()
-    print(f"[OK] Active scheduler status verified: pending={status_resp2['pending_count']}, published={status_resp2['published_count']}")
-
-    # Clean up test channel
-    client.delete(f"/api/publisher/channels/{ch_id}")
-    print(f"[OK] Cleanup completed successfully!")
-
-
-if __name__ == "__main__":
-    test_publisher_and_bulk_scheduler()
+    def test_stored_account_requires_key(self):
+        from app.account_storage import unseal
+        from contextlib import closing
+        with closing(db.get_db_connection()) as conn:
+            raw = conn.execute("SELECT credentials_json FROM channels WHERE id=?", (self.channel,)).fetchone()[0]
+        self.assertNotIn("sensitive",raw)
+        self.assertIn("sensitive",unseal(raw))
+        with patch.object(settings,"STUDIO_CREDENTIAL_KEY","unusable"):
+            self.assertFalse(db.has_credentials("youtube",raw))

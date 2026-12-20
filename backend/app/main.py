@@ -1,6 +1,8 @@
 import os
 import sys
 import uuid
+import re
+from typing import Literal
 import asyncio
 import logging
 from typing import Optional, List, Dict, Any
@@ -8,7 +10,7 @@ from typing import Optional, List, Dict, Any
 # Ensure ffmpeg binary directory is included in PATH
 try:
     import ffmpeg_downloader as ffdl
-    ffmpeg_bin_dir = os.path.dirname(ffdl.ffmpeg_path)
+    ffmpeg_bin_dir = os.path.dirname(ffdl.ffmpeg_path or "")
     if ffmpeg_bin_dir not in os.environ.get("PATH", ""):
         os.environ["PATH"] = ffmpeg_bin_dir + os.pathsep + os.environ.get("PATH", "")
 except Exception:
@@ -32,10 +34,11 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="AI Clipping Agent API", version="2.0.0")
 
 # Enable CORS for frontend integration
-origins = settings.CORS_ORIGINS.split(",")
+origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip() not in ("*", "")]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins if origins != ["*"] else ["*"],
+    allow_origins=origins,
+    allow_origin_regex=r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -44,27 +47,75 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def start_autonomous_publisher_scheduler():
-    """
-    Autonomous Daily Publisher Background Worker.
-    Continuously checks the database every 30 seconds for pending videos
-    whose scheduled_time has arrived and publishes them automatically.
-    """
+    if settings.DISABLE_PUBLISHING:
+        return
+    from app.pipeline.publisher.scheduler import run_due_scheduled_uploads
+
     async def scheduler_loop():
-        await asyncio.sleep(5)  # Wait initial boot
         while True:
             try:
-                from app.pipeline.publisher.scheduler import run_due_scheduled_uploads
-                due_res = run_due_scheduled_uploads()
-                if due_res:
-                    logger.info(f"[Auto-Scheduler] Successfully executed {len(due_res)} scheduled uploads.")
-            except Exception as e:
-                logger.error(f"[Auto-Scheduler] Error checking due uploads: {e}")
-            await asyncio.sleep(30)
+                await asyncio.to_thread(run_due_scheduled_uploads)
+            except Exception as exc:
+                logger.error("Publisher check failed (%s)", type(exc).__name__)
+            await asyncio.sleep(15)
 
-    asyncio.create_task(scheduler_loop())
+    async def statistics_loop():
+        from app.pipeline.publisher.analytics import sample_due
+        from app.pipeline.publisher.watch import scan_due
+        while True:
+            try:
+                await asyncio.to_thread(sample_due)
+            except Exception as exc:
+                logger.warning("Optional metrics refresh unavailable (%s)",type(exc).__name__)
+            try:
+                await asyncio.to_thread(scan_due)
+            except Exception as exc:
+                logger.warning("Feed check unavailable (%s)",type(exc).__name__)
+            await asyncio.sleep(300)
+
+    app.state.publisher_worker = asyncio.create_task(scheduler_loop())
+    app.state.metrics_worker = asyncio.create_task(statistics_loop())
+
+
+@app.on_event("shutdown")
+async def stop_publisher_scheduler():
+    from contextlib import suppress
+    for name in ("publisher_worker","metrics_worker"):
+        worker=getattr(app.state,name,None)
+        if worker:
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
+
+
+from app.pipeline.title_fx import TitleFX
+
+
+from app.pipeline.pack_motion import Pack
 
 
 class JobCreateRequest(BaseModel):
+    edit_pack: Optional[Pack] = None
+    topic: str = Field(default="", max_length=200)
+    project_name: str = Field(default="", max_length=160)
+    framing: Literal["auto", "center", "split", "speaker","manual","screen","fit"] = "auto"
+    aspect_ratio: Literal["9:16","4:5","1:1","16:9"] = "9:16"
+    crop_offset_x: Optional[float] = Field(default=None, ge=0, le=1)
+    split_left_x: Optional[float] = Field(default=None, ge=0, le=1)
+    split_right_x: Optional[float] = Field(default=None, ge=0, le=1)
+    locks: dict[str,bool] = Field(default_factory=dict, max_length=12)
+    glossary: dict[str,str] = Field(default_factory=dict, max_length=300)
+    local_only: bool = False
+    smart_edit: bool = False
+    captions_enabled: bool = True
+    detect_length: bool = False
+    story_edit: bool = False
+    beat_sync: bool = False
+    music_file: Optional[str] = None
+    template_color: Optional[str] = Field(default=None, pattern=r"^#[A-Fa-f0-9]{6}$")
+    template_chunk: Optional[int] = Field(default=None,ge=1,le=6)
+    title_fx: List[TitleFX] = Field(default_factory=list, max_length=5)
+    auto_edit: bool = False
     url: str
     clip_count: int = Field(default=10, ge=1, le=80)
     min_len: int = Field(default=15, ge=5, le=120)
@@ -74,7 +125,7 @@ class JobCreateRequest(BaseModel):
     subtitle_style: str = "hormozi_pop"
     color_filter: str = "none"
     auto_reframe: bool = True
-    language: str = "hinglish"
+    language: str = "auto"
     caption_prompt: str = Field(default="", description="Optional names/glossary hint for accurate Hinglish/English captions")
     video_quality: str = Field(default="1080p", description="4k, 1080p, 720p, or best")
     speed: float = Field(default=1.0, ge=0.5, le=2.0, description="Video playback/render speed")
@@ -91,6 +142,10 @@ class JobCreateRequest(BaseModel):
 
 
 class ReRenderRequest(BaseModel):
+    aspect_ratio: Optional[Literal["9:16","4:5","1:1","16:9"]] = None
+    split_left_x: Optional[float] = Field(default=None, ge=0, le=1)
+    split_right_x: Optional[float] = Field(default=None, ge=0, le=1)
+    batch_fields: Optional[List[str]] = None
     subtitle_style: Optional[str] = None
     color_filter: Optional[str] = None
     music_preset: Optional[str] = None
@@ -195,6 +250,21 @@ def list_music_presets():
     return {"presets": get_preset_list()}
 
 
+@app.get("/api/sound/{name}")
+def preview_audio(name: str):
+    from app.pipeline.beats import music_file
+    from app.pipeline.title_fx import ROOT
+    if name in ("whoosh","hit","pop"):
+        return FileResponse(ROOT / "assets" / "sfx" / (name+".wav"), media_type="audio/wav")
+    try:
+        path = music_file(name)
+        if path:
+            return FileResponse(path)
+    except ValueError:
+        pass
+    raise HTTPException(404, "Track not found")
+
+
 @app.post("/api/upload-music")
 async def upload_music(file: UploadFile = File(...)):
     """
@@ -213,7 +283,7 @@ async def upload_music(file: UploadFile = File(...)):
     music_dir = os.path.join(settings.STORAGE_DIR, "uploaded_music")
     os.makedirs(music_dir, exist_ok=True)
 
-    unique_name = f"{uuid.uuid4().hex[:8]}_{filename}"
+    unique_name = f"{uuid.uuid4().hex[:8]}_{os.path.basename(filename)}"
     save_path = os.path.join(music_dir, unique_name)
 
     content = await file.read()
@@ -233,7 +303,7 @@ async def upload_video(file: UploadFile = File(...)):
     Accepts a user-uploaded video file (MP4/MKV/MOV/WEBM) and saves it to storage.
     Returns the absolute path to supply to /api/jobs.
     """
-    filename = file.filename or "uploaded_video.mp4"
+    filename = os.path.basename((file.filename or "uploaded_video.mp4").replace("\\", "/"))
     ext = os.path.splitext(filename)[-1].lower()
     if ext not in (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"):
         raise HTTPException(status_code=400, detail="Unsupported video format. Please upload MP4, MOV, MKV, or WEBM.")
@@ -241,18 +311,147 @@ async def upload_video(file: UploadFile = File(...)):
     video_dir = os.path.join(settings.STORAGE_DIR, "uploaded_videos")
     os.makedirs(video_dir, exist_ok=True)
 
-    unique_name = f"{uuid.uuid4().hex[:8]}_{filename}"
+    unique_name = f"{uuid.uuid4().hex[:8]}_{filename[-100:]}"
     save_path = os.path.join(video_dir, unique_name)
 
-    content = await file.read()
-    with open(save_path, "wb") as f:
-        f.write(content)
-
+    from app.studio import save_media
+    size, duration = await save_media(file, save_path)
+    from app.workspace import inspect_video
     return {
+        **await asyncio.to_thread(inspect_video, save_path),
         "filename": unique_name,
         "video_path": os.path.abspath(save_path),
-        "size_bytes": len(content),
+        "size_bytes": size,
+        "duration": duration,
     }
+
+
+class TitlePreview(BaseModel):
+    caption_style: Optional[str] = None
+    caption_color: Optional[str] = Field(default=None,pattern=r"^#[A-Fa-f0-9]{6}$")
+    caption_chunk: Optional[int] = Field(default=None,ge=1,le=6)
+    music_file: Optional[str] = None
+    music_volume: float = Field(default=.14,ge=0,le=.5)
+    beat_sync: bool = False
+    job_id: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{8}$")
+    clip_index: int = Field(default=1, ge=1, le=80)
+    title_fx: List[TitleFX] = Field(min_length=1, max_length=5)
+    filename: Optional[str] = Field(default=None, max_length=255)
+
+
+@app.post("/api/title-preview")
+def title_preview(payload: TitlePreview):
+    """Local draft. Only accept a basename returned by the upload endpoint."""
+    import re
+    import tempfile
+    from pathlib import Path
+    from starlette.background import BackgroundTask
+    from app.pipeline.title_fx import ROOT, composite, ff
+
+    start = min(item.start for item in payload.title_fx)
+    length = max(item.start + item.seconds for item in payload.title_fx) - start
+    if length > 12:
+        raise HTTPException(422, "Preview up to 12 seconds at a time.")
+    titles = [item.model_copy(update={"start": item.start-start}) for item in payload.title_fx]
+    demo = not payload.filename and not payload.job_id
+    if payload.job_id:
+        job = get_job(payload.job_id)
+        clip = next((c for c in (job or {}).get("clips", []) if c.get("clip_index") == payload.clip_index), None)
+        if not clip:
+            raise HTTPException(404, "Clip not available.")
+        if (clip.get("edit_plan") or {}).get("title_fx"):
+            original = get_job_source_path(payload.job_id)
+            if not original:
+                raise HTTPException(404, "Original footage not available.")
+            source = Path(original)
+            start = float(clip.get("start", 0)) + start * float(clip.get("speed", 1))
+        else:
+            source = Path(clip["filepath"])
+    elif demo:
+        source = ROOT / "assets" / "demo" / "creator.mp4"
+    else:
+        name = payload.filename
+        folder = (Path(settings.STORAGE_DIR) / "uploaded_videos").resolve()
+        if not re.fullmatch(r"[a-f0-9]{8}_[^/\\:]+\.(mp4|mov|mkv|webm|avi|m4v)", name, re.I):
+            raise HTTPException(400, "Choose a video uploaded here.")
+        source = (folder / name).resolve()
+        if source.parent != folder or not source.is_file():
+            raise HTTPException(404, "Upload the video again.")
+    from app.pipeline.beats import music_file, beat_grid, snap
+    from app.pipeline.render import probe_media_info
+    try:
+        soundtrack = music_file(payload.music_file)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from exc
+    if payload.beat_sync and soundtrack:
+        beats = beat_grid(soundtrack,max(5,int(start+length)+2))
+        for t in titles:
+            if t.auto_text:
+                t.start=max(0,snap(start+t.start,beats)-start)
+    temp = tempfile.TemporaryDirectory(prefix="clip-preview-")
+    try:
+        draft = Path(temp.name) / "crop.mp4"
+        output = Path(temp.name) / "preview.mp4"
+        args = ["-ss", str(start)]
+        audio = probe_media_info(str(source))["has_audio"]
+        inputs = [*args,"-i",str(source)]
+        mapping = ["-map","0:v:0"]
+        if soundtrack and payload.music_volume:
+            inputs += ["-stream_loop","-1","-ss",str(start),"-i",soundtrack]
+            mix = f"[1:a]volume={payload.music_volume}[bed]"
+            if audio:
+                mix += ";[0:a][bed]amix=inputs=2:duration=first:normalize=0,alimiter=limit=.94:latency=1[out]"
+            mapping += ["-filter_complex",mix,"-map","[out]" if audio else "[bed]"]
+        elif audio:
+            mapping += ["-map","0:a:0"]
+        elif demo:
+            inputs += ["-i",str(ROOT / "assets/sfx/whoosh.wav")]
+            mapping += ["-map","1:a","-af","apad,volume=.22"]
+        ff([*inputs,*mapping,"-t",str(length),"-c:a","aac","-b:a","128k",
+            "-vf", "fps=24,scale=396:704:force_original_aspect_ratio=increase,crop=396:704,setsar=1",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(draft)])
+        if (demo or payload.filename) and audio and (payload.caption_style or any(t.auto_text for t in titles)):
+            from app.pipeline.transcriber import get_whisper_model
+            from app.pipeline.captions import generate_ass_subtitles
+            from app.pipeline.story_cut import title_layers
+            from app.pipeline.title_fx import FONTS
+            if demo:
+                import json
+                from app.studio import DEMO
+                cues = json.loads(DEMO.with_suffix(".json").read_text(encoding="utf8"))["segments"]
+                segments=[]
+                for cue in cues:
+                    words=[{**w,"start":max(0,w["start"]-start),"end":min(length,w["end"]-start)}
+                           for w in cue["words"] if w["end"]>start and w["start"]<start+length]
+                    if words:
+                        segments.append(dict(start=words[0]["start"],end=words[-1]["end"],
+                                             words=words,text=" ".join(w["word"] for w in words)))
+            else:
+                speech = Path(temp.name) / "original.wav"
+                ff(["-ss",str(start),"-i",str(source),"-t",str(length),"-vn","-ar","16000","-ac","1",str(speech)])
+                raw, _ = get_whisper_model().transcribe(str(speech),word_timestamps=True,beam_size=2)
+                segments = [{"start":s.start,"end":s.end,"text":s.text,
+                             "words":[{"word":w.word.strip(),"start":w.start,"end":w.end} for w in s.words or []]} for s in raw]
+            computed = title_layers([t.model_dump() for t in titles],segments,[(0,length)],1)
+            titles = [TitleFX.model_validate(t) for t in computed]
+            if payload.caption_style:
+                style = {"primary_color":payload.caption_color,"chunk_size":payload.caption_chunk}
+                generate_ass_subtitles(segments,0,length,str(Path(temp.name)/"captions.ass"),
+                                       style_key=payload.caption_style,custom_style=style)
+                fonts = FONTS.as_posix().replace(":",r"\:")
+                captioned = Path(temp.name)/"captioned.mp4"
+                ff(["-i",str(draft),"-vf",f"ass=captions.ass:fontsdir='{fonts}'","-c:a","copy",
+                    "-c:v","libx264","-preset","veryfast",str(captioned)],cwd=temp.name)
+                draft = captioned
+        if titles:
+            composite(draft, output, titles)
+        else:
+            os.replace(draft,output)
+        return FileResponse(output, media_type="video/mp4", background=BackgroundTask(temp.cleanup))
+    except Exception as exc:
+        temp.cleanup()
+        logger.exception("Title preview failed")
+        raise HTTPException(422, "Preview failed. Check the media, title time and installed Whisper and RVM models.") from exc
 
 
 @app.post("/api/upload-thumbnail")
@@ -295,7 +494,50 @@ def serve_thumbnail(filename: str):
 
 @app.post("/api/jobs")
 def submit_job(payload: JobCreateRequest):
-    job_id = create_job(payload.model_dump())
+    data = payload.model_dump()
+    if payload.local_only:
+        if payload.url.strip().lower().startswith(("https://","http://")):
+            raise HTTPException(422, "Local only requires a video file. Upload one or disable Local only for links.")
+        data["ai_provider"] = "local"
+    if any(len(k)>100 or len(v)>100 or not k.strip() for k,v in payload.glossary.items()):
+        raise HTTPException(422, "Glossary entries need a term and each spelling must fit 100 characters.")
+    if any(t.behind or t.background!='original' for t in payload.title_fx):
+        from app.workspace import depth_ready
+        if not depth_ready():
+            if not payload.edit_pack:
+                raise HTTPException(422, "Behind person needs the local RVM model. Switch to a foreground title.")
+            data["title_fx"]=[dict(t,behind=False,spatial=False,background="original") for t in data["title_fx"]]
+            data["depth_fallback"]=True
+    if payload.url == "demo:creator":
+        from app.studio import DEMO
+        data.update(url=str(DEMO), demo=True, project_name=payload.project_name or "Portrait lighting")
+    elif not payload.url.strip().lower().startswith(("https://", "http://")):
+        from pathlib import Path
+        local = Path(payload.url.strip())
+        folder = (Path(settings.STORAGE_DIR) / "uploaded_videos").resolve()
+        if (not local.name or local.parent.resolve() not in (folder,folder.parent) or local.is_symlink()
+                or not local.is_file() or local.suffix.lower() not in (".mp4",".mov",".mkv",".webm",".avi",".m4v")):
+            raise HTTPException(422, "Upload a video or enter a video link.")
+        data["url"] = str(local.resolve())
+    from app.pipeline.beats import music_file
+    if payload.local_only and not data.get("demo"):
+        from app.workspace import whisper_ready
+        from app.pipeline.render import probe_media_info
+        if not whisper_ready() and probe_media_info(data["url"])["has_audio"]:
+            raise HTTPException(422, "Local only needs an installed Whisper model. Install the configured model first.")
+    if payload.min_len > payload.max_len and (not payload.auto_edit or payload.detect_length):
+        raise HTTPException(422, "Minimum length cannot exceed maximum length.")
+    if payload.music_file:
+        try:
+            data["custom_music_path"] = music_file(payload.music_file)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        data["music_preset"] = "custom" if data["custom_music_path"] else "none"
+        if payload.music_file=="studio_lofi":
+            data["music_preset"]="studio_lofi"
+    if payload.auto_edit and not payload.detect_length:
+        data["clip_count"] = 1
+    job_id = create_job(data)
     return {"job_id": job_id, "status": "pending"}
 
 
@@ -356,7 +598,10 @@ def check_job_status(job_id: str):
         "source_url": f"/api/jobs/{job_id}/source" if source_path else None,
         "review_candidates": job.get("review_candidates", []),
         "clips": clips,
-        "zip_download_url": job.get("zip_download_url")
+        "batch_error": job.get("batch_error"),
+        "batch_results": job.get("batch_results", []),
+        "local_only": bool(job.get("params",{}).get("local_only")),
+        "zip_download_url": None if job.get("_zip_invalid") or job["status"]=="re_rendering" else job.get("zip_download_url")
     }
 
 
@@ -364,6 +609,9 @@ def check_job_status(job_id: str):
 def stream_job_source(job_id: str):
     """Streams the cached source video with byte-range support for timeline scrubbing."""
     source_path = get_job_source_path(job_id)
+    proxy = os.path.join(settings.STORAGE_DIR,job_id,"editor.mp4")
+    if source_path and os.path.isfile(proxy) and os.path.getmtime(proxy)>=os.path.getmtime(source_path):
+        source_path = proxy
     if not source_path or not os.path.exists(source_path):
         raise HTTPException(status_code=404, detail="Source video not found")
     return FileResponse(
@@ -392,6 +640,10 @@ def fetch_clip_editor_data(job_id: str, clip_index: int, candidate: bool = False
 def serve_broll_clip(filename: str):
     """Serves cached Pexels B-roll clips for Remotion Player live preview."""
     safe_name = os.path.basename(filename)
+    from app.pipeline.title_fx import ROOT
+    local = ROOT / "assets" / "broll" / safe_name
+    if local.suffix==".mp4" and local.is_file() and not local.is_symlink():
+        return FileResponse(local,media_type="video/mp4")
     broll_path = os.path.join(settings.STORAGE_DIR, "broll_cache", safe_name)
     if not os.path.exists(broll_path):
         raise HTTPException(status_code=404, detail="B-roll clip not found")
@@ -436,7 +688,7 @@ def render_single_reviewed_candidate(job_id: str, clip_index: int, payload: Cand
     """
     try:
         clip_meta = render_single_candidate(job_id, clip_index, candidate_override=payload.candidate)
-        public_clip = {k: v for k, v in clip_meta.items() if not k.startswith("_")}
+        public_clip = {k: v for k, v in clip_meta.items() if not k.startswith("_") and k != "filepath"}
         return {"status": "rendered", "clip": public_clip}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -446,12 +698,14 @@ def render_single_reviewed_candidate(job_id: str, clip_index: int, payload: Cand
 
 @app.get("/api/clips/{job_id}/{clip_filename}")
 def download_clip(job_id: str, clip_filename: str):
+    if not re.fullmatch(r"[a-f0-9]{8}", job_id) or not re.fullmatch(r"clip_\d+\.(mp4|srt)", clip_filename):
+        raise HTTPException(404, "Unknown clip")
     filepath = os.path.join(settings.STORAGE_DIR, job_id, clip_filename)
     if not os.path.exists(filepath):
         raise HTTPException(status_code=404, detail="Clip file not found")
     return FileResponse(
         filepath,
-        media_type="video/mp4",
+        media_type="application/x-subrip" if clip_filename.endswith(".srt") else "video/mp4",
         filename=clip_filename,
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -464,6 +718,11 @@ def download_clip(job_id: str, clip_filename: str):
 
 @app.get("/api/jobs/{job_id}/download-all")
 def download_all_clips(job_id: str):
+    if not re.fullmatch(r"[a-f0-9]{8}",job_id):
+        raise HTTPException(404,"Unknown project")
+    job = get_job(job_id)
+    if not job or job.get("_zip_invalid") or job.get("status") in ("re_rendering","rendering"):
+        raise HTTPException(409, "Archive unavailable until rendering is complete.")
     filepath = os.path.join(settings.STORAGE_DIR, job_id, f"all_clips_{job_id}.zip")
     if not os.path.exists(filepath):
         raise HTTPException(status_code=404, detail="Zip file not found")
@@ -495,6 +754,9 @@ def re_render_single_clip(job_id: str, clip_index: int, payload: ReRenderRequest
             custom_captions=payload.custom_captions,
             reframe_mode=payload.reframe_mode,
             crop_offset_x=payload.crop_offset_x,
+            aspect_ratio=payload.aspect_ratio,
+            split_left_x=payload.split_left_x,
+            split_right_x=payload.split_right_x,
             video_quality=payload.video_quality,
             end_card_thumbnail=payload.end_card_thumbnail,
             end_card_duration=payload.end_card_duration,
@@ -526,6 +788,15 @@ def re_render_all(job_id: str, payload: ReRenderRequest, background_tasks: Backg
         try:
             re_render_all_clips(
                 job_id=job_id,
+                aspect_ratio=payload.aspect_ratio,
+                split_left_x=payload.split_left_x,
+                split_right_x=payload.split_right_x,
+                reframe_mode=payload.reframe_mode,
+                crop_offset_x=payload.crop_offset_x,
+                video_quality=payload.video_quality,
+                custom_subtitle_style=payload.custom_subtitle_style,
+                edit_plan=payload.edit_plan,
+                batch_fields=payload.batch_fields,
                 subtitle_style=payload.subtitle_style,
                 color_filter=payload.color_filter,
                 music_preset=payload.music_preset,
@@ -791,7 +1062,9 @@ def get_rendered_videos():
     from app.db import list_rendered_videos
     videos = list_rendered_videos()
     for v in videos:
-        v["url"] = f"/api/rendered-shorts/{os.path.basename(v['video_path'])}"
+        v["url"] = f"/api/videos/{v['id']}/stream"
+        v.pop("video_path", None)
+        v.pop("custom_settings_json", None)
     return {"videos": videos}
 
 
@@ -801,16 +1074,33 @@ def get_channels():
     return {"channels": list_channels()}
 
 
+def _check_account(platform, name, credentials):
+    from app.db import has_credentials
+    from app.pipeline.publisher.instagram import get_media
+    import json
+
+    if platform not in ("youtube", "instagram") or not name.strip():
+        raise HTTPException(400, "Enter a name and select YouTube or Instagram.")
+    if credentials:
+        raw = json.dumps(credentials)
+        if not has_credentials(platform, raw):
+            raise HTTPException(400, "Check the account ID and credentials.")
+        if platform == "instagram":
+            try:
+                profile = get_media(credentials["ig_user_id"], raw, "id,username")
+                if str(profile["id"]) != credentials["ig_user_id"]:
+                    raise ValueError
+                return "@" + profile["username"]
+            except Exception:
+                raise HTTPException(400, "Could not verify this Instagram professional account and Page access token.") from None
+    return name.strip()
+
+
 @app.post("/api/publisher/channels")
 def create_channel(payload: ChannelCreateRequest):
     from app.db import save_channel
-    ch_id = save_channel(
-        platform=payload.platform,
-        name=payload.name,
-        niche=payload.niche,
-        target_audience=payload.target_audience,
-        credentials=payload.credentials
-    )
+    name = _check_account(payload.platform, payload.name, payload.credentials)
+    ch_id = save_channel(payload.platform, name, payload.niche, payload.target_audience, payload.credentials)
     return {"channel_id": ch_id, "status": "created"}
 
 
@@ -822,128 +1112,88 @@ def get_publish_queue():
 
 @app.put("/api/publisher/channels/{channel_id}")
 def update_channel_endpoint(channel_id: str, payload: ChannelUpdateRequest):
-    from app.db import get_db_connection, update_channel
-    conn = get_db_connection()
-    row = conn.execute("SELECT id FROM channels WHERE id = ?", (channel_id,)).fetchone()
-    conn.close()
+    from app.db import list_channels, update_channel
+    row = next((c for c in list_channels() if c["id"] == channel_id), None)
     if not row:
-        raise HTTPException(status_code=404, detail="Channel not found")
-    update_channel(
-        channel_id=channel_id,
-        name=payload.name,
-        niche=payload.niche,
-        target_audience=payload.target_audience,
-        credentials=payload.credentials
-    )
+        raise HTTPException(404, "Channel not found.")
+    name = _check_account(row["platform"], payload.name or row["name"], payload.credentials)
+    update_channel(channel_id, name, payload.niche, payload.target_audience, payload.credentials)
     return {"status": "updated", "channel_id": channel_id}
 
 
 @app.get("/api/publisher/scheduler-status")
 def get_scheduler_status():
-    from app.db import list_publish_queue
-    import datetime
-    queue = list_publish_queue()
-    pending = [q for q in queue if q.get("status") == "pending"]
-    published = [q for q in queue if q.get("status") == "published"]
-    failed = [q for q in queue if q.get("status") == "failed"]
-    uploading = [q for q in queue if q.get("status") == "uploading"]
+    from app.pipeline.publisher.scheduler import get_status
+    return get_status()
 
-    # Find next due video
-    next_item = None
-    min_time = None
-    now = datetime.datetime.now()
-    for item in pending:
-        sched_str = item.get("scheduled_time")
-        if not sched_str:
-            next_item = item
-            min_time = now
-            break
-        try:
-            sched_dt = datetime.datetime.fromisoformat(sched_str)
-            if min_time is None or sched_dt < min_time:
-                min_time = sched_dt
-                next_item = item
-        except Exception:
-            pass
 
-    seconds_remaining = None
-    if min_time:
-        seconds_remaining = max(0, int((min_time - now).total_seconds()))
+class AutomationRequest(BaseModel):
+    enabled: bool = Field(strict=True)
 
-    return {
-        "active": True,
-        "mode": "autonomous_daily",
-        "pending_count": len(pending),
-        "published_count": len(published),
-        "failed_count": len(failed),
-        "uploading_count": len(uploading),
-        "next_scheduled_time": min_time.isoformat() if min_time else None,
-        "next_video_title": next_item.get("video_title") if next_item else None,
-        "next_platform": next_item.get("platform") if next_item else None,
-        "seconds_until_next": seconds_remaining
-    }
+
+@app.post("/api/publisher/automation")
+def toggle_automation(payload: AutomationRequest):
+    from app.pipeline.publisher.scheduler import set_enabled
+    if settings.DISABLE_PUBLISHING and payload.enabled:
+        raise HTTPException(403, "Publishing is disabled on this server.")
+    set_enabled(payload.enabled)
+    return get_scheduler_status()
 
 
 @app.post("/api/publisher/youtube/start-oauth")
-def start_youtube_oauth(channel_id: Optional[str] = None):
-    """
-    Triggers YouTube OAuth 2.0 flow with saved client_secret.json.
-    Launches browser for Google Sign-In and saves long-lived token into SQLite.
-    """
-    secrets_path = os.path.join(os.path.dirname(__file__), "..", "client_secret.json")
-    if not os.path.exists(secrets_path):
-        secrets_path = os.path.join(settings.STORAGE_DIR, "client_secret.json")
-    if not os.path.exists(secrets_path):
-        raise HTTPException(status_code=400, detail="client_secret.json not found. Please place client_secret.json in backend directory.")
-
+def start_youtube_oauth(channel_id: Optional[str] = None, analytics: bool = False):
     import threading
+    from app.db import list_channels
     from app.pipeline.publisher.auth_youtube import authenticate_youtube_with_client_secrets
+
+    if channel_id and not any(c["id"] == channel_id and c["platform"] == "youtube" for c in list_channels()):
+        raise HTTPException(404, "Choose a YouTube account.")
+    secrets_path = os.path.join(os.path.dirname(__file__), "..", "client_secret.json")
+    if not os.path.isfile(secrets_path):
+        secrets_path = os.path.join(settings.STORAGE_DIR, "client_secret.json")
+    if not os.path.isfile(secrets_path):
+        raise HTTPException(400, "Add your Google desktop OAuth client file to backend/client_secret.json first.")
 
     def run_flow():
         try:
-            logger.info(f"Starting YouTube OAuth on port 8088 for channel {channel_id}...")
-            res = authenticate_youtube_with_client_secrets(
-                client_secrets_path=secrets_path,
-                channel_id=channel_id,
-                port=8088
-            )
-            logger.info(f"YouTube OAuth completed: {res}")
-        except Exception as e:
-            logger.error(f"YouTube OAuth flow error: {e}")
+            authenticate_youtube_with_client_secrets(secrets_path, channel_id=channel_id, analytics=analytics)
+        except Exception as exc:
+            logger.warning("YouTube sign-in did not complete (%s)", type(exc).__name__)
 
     threading.Thread(target=run_flow, daemon=True).start()
+    return {"status": "started", "message": "Complete Google sign-in in the browser on this computer within 3 minutes."}
 
-    return {
-        "status": "started",
-        "message": "Google Sign-In opened in your browser! Please log in and approve permissions to connect your YouTube channel."
-    }
+
+class ScheduleRequest(BulkScheduleRequest):
+    planned_times: Optional[list[str]] = None
+    post_copy: dict[str,str] = Field(default_factory=dict, max_length=100)
+    timezone_name: str = "Asia/Kolkata"
+    approved: bool = Field(default=False, strict=True)
 
 
 @app.post("/api/publisher/queue")
-def queue_bulk_videos(payload: BulkScheduleRequest):
+def queue_bulk_videos(payload: ScheduleRequest):
     from app.pipeline.publisher.scheduler import schedule_bulk_videos
-    q_ids = schedule_bulk_videos(
-        video_ids=payload.video_ids,
-        platform=payload.platform,
-        channel_id=payload.channel_id,
-        privacy=payload.privacy,
-        time_slot=payload.time_slot,
-        start_date_iso=payload.start_date_iso,
-        custom_interval_hours=payload.custom_interval_hours
-    )
-    return {"scheduled_count": len(q_ids), "queue_ids": q_ids}
+    try:
+        ids = schedule_bulk_videos(**payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    except (OSError, OverflowError):
+        raise HTTPException(400, "Check the video files and schedule.") from None
+    return {"scheduled_count": len(ids), "queue_ids": ids, "approved": payload.approved}
+
+
+class PublishNowRequest(BaseModel):
+    confirmed: Literal[True]
 
 
 @app.post("/api/publisher/queue/{queue_id}/run")
-def run_single_queue_upload(queue_id: str):
-    from app.db import list_publish_queue
+def run_single_queue_upload(queue_id: str, payload: PublishNowRequest):
     from app.pipeline.publisher.scheduler import process_queue_item
-    queue = list_publish_queue()
-    item = next((q for q in queue if q["id"] == queue_id), None)
-    if not item:
-        raise HTTPException(status_code=404, detail="Queue item not found")
-    res = process_queue_item(item)
-    return {"status": "processed", "result": res}
+    result = process_queue_item({"id": queue_id}, manual=True)
+    if result["status"] == "skipped":
+        raise HTTPException(409, result["error"])
+    return {"status": "processed", "result": result}
 
 
 @app.post("/api/publisher/run-all-due")
@@ -953,89 +1203,81 @@ def trigger_due_uploads():
     return {"executed_count": len(results), "results": results}
 
 
+@app.get("/api/analytics/summary")
+def analytics_summary():
+    from app.pipeline.publisher.analytics import summary
+    return summary()
+
+
+@app.post("/api/analytics/sync")
+def sync_analytics():
+    from app.pipeline.publisher.analytics import sync
+    return sync()
+
+
+@app.post("/api/analytics/retention/{queue_id}")
+def read_retention(queue_id:str):
+    from app.pipeline.publisher.retention import retention
+    return retention(queue_id)
+
+
 @app.post("/api/analytics/feedback")
 def log_hook_feedback(payload: FeedbackLogRequest):
-    from app.db import get_db_connection
-    import uuid
-    conn = get_db_connection()
-    conn.execute(
-        "INSERT INTO hook_analytics (id, hook_text, niche, language, score, notes) VALUES (?, ?, ?, ?, ?, ?)",
-        (f"ana_{uuid.uuid4().hex[:8]}", payload.hook_text, payload.niche, payload.language, payload.score, payload.notes)
-    )
-    conn.commit()
-    conn.close()
+    from app.pipeline.publisher.scheduler import transaction
+    if not 1 <= payload.score <= 10 or not payload.hook_text.strip():
+        raise HTTPException(400, "Enter a hook and a rating between 1 and 10.")
+    with transaction() as conn:
+        conn.execute("""INSERT INTO hook_analytics (id, hook_text, niche, language, score, notes)
+            VALUES (?, ?, ?, ?, ?, ?)""", (f"ana_{uuid.uuid4().hex}", payload.hook_text.strip(),
+                                            payload.niche, payload.language, payload.score, payload.notes))
     return {"status": "logged", "score": payload.score}
 
 
-# ==========================================
-# DELETE / MANAGEMENT ENDPOINTS
-# ==========================================
-
 @app.delete("/api/rendered-videos/{video_id}")
 def delete_rendered_video(video_id: str):
-    """
-    Deletes a rendered short from the database and disk.
-    Also removes it from the publish queue.
-    """
-    from app.db import get_db_connection
-    conn = get_db_connection()
-    row = conn.execute("SELECT video_path FROM rendered_videos WHERE id = ?", (video_id,)).fetchone()
-    if not row:
-        conn.close()
-        raise HTTPException(status_code=404, detail="Video not found")
-
-    video_path = row["video_path"]
-
-    # Remove from publish queue
-    conn.execute("DELETE FROM publish_queue WHERE video_id = ?", (video_id,))
-    # Remove from DB
-    conn.execute("DELETE FROM rendered_videos WHERE id = ?", (video_id,))
-    conn.commit()
-    conn.close()
-
-    # Remove file from disk
-    if video_path and os.path.exists(video_path):
-        try:
-            os.remove(video_path)
-        except Exception as e:
-            pass  # File already gone or permission issue — not critical
-
+    from pathlib import Path
+    from app.pipeline.publisher.scheduler import transaction
+    with transaction() as conn:
+        row = conn.execute("SELECT video_path FROM rendered_videos WHERE id=?", (video_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Video not found.")
+        if conn.execute("""SELECT 1 FROM publish_queue WHERE video_id=? AND
+                         (status='uploading' OR (status='pending' AND approval IS NOT NULL))""",
+                        (video_id,)).fetchone():
+            raise HTTPException(409, "Cancel the scheduled post or wait for the upload first.")
+        path = Path(row["video_path"]).resolve()
+        conn.execute("DELETE FROM publish_queue WHERE video_id=? AND status IN ('pending','failed')", (video_id,))
+        conn.execute("DELETE FROM rendered_videos WHERE id=?", (video_id,))
+        if (path.is_relative_to((Path(settings.STORAGE_DIR) / "rendered_shorts").resolve()) and path.is_file()
+                and not conn.execute("SELECT 1 FROM rendered_videos WHERE video_path=?", (str(path),)).fetchone()):
+            try:
+                path.unlink()
+            except OSError:
+                raise HTTPException(409, "Close the playing video and try again.") from None
     return {"status": "deleted", "video_id": video_id}
 
 
 @app.delete("/api/publisher/queue/{queue_id}")
 def delete_queue_item(queue_id: str):
-    """Removes a scheduled item from the publish queue."""
-    from app.db import get_db_connection
-    conn = get_db_connection()
-    row = conn.execute("SELECT id FROM publish_queue WHERE id = ?", (queue_id,)).fetchone()
-    if not row:
-        conn.close()
-        raise HTTPException(status_code=404, detail="Queue item not found")
-    conn.execute("DELETE FROM publish_queue WHERE id = ?", (queue_id,))
-    conn.commit()
-    conn.close()
+    from app.pipeline.publisher.scheduler import transaction
+    with transaction() as conn:
+        result = conn.execute("""DELETE FROM publish_queue WHERE id=?
+            AND status IN ('pending','failed')""", (queue_id,))
+        if not result.rowcount:
+            raise HTTPException(409, "Only pending posts, drafts and failed jobs can be removed.")
     return {"status": "deleted", "queue_id": queue_id}
 
 
 @app.delete("/api/publisher/channels/{channel_id}")
 def delete_channel(channel_id: str):
-    """Removes a channel/account from the system."""
-    from app.db import get_db_connection
-    conn = get_db_connection()
-    row = conn.execute("SELECT id FROM channels WHERE id = ?", (channel_id,)).fetchone()
-    if not row:
-        conn.close()
-        raise HTTPException(status_code=404, detail="Channel not found")
-    conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
-    conn.commit()
-    conn.close()
+    from app.pipeline.publisher.scheduler import transaction
+    with transaction() as conn:
+        if conn.execute("""SELECT 1 FROM publish_queue WHERE channel_id=? AND
+                (status='uploading' OR (status='pending' AND approval IS NOT NULL))""", (channel_id,)).fetchone():
+            raise HTTPException(409, "Cancel scheduled posts or wait for uploads first.")
+        if not conn.execute("DELETE FROM channels WHERE id=?", (channel_id,)).rowcount:
+            raise HTTPException(404, "Channel not found.")
     return {"status": "deleted", "channel_id": channel_id}
-
-
-# ==========================================
-# MANUAL UPLOAD TO PUBLISHER
-# ==========================================
 
 class ManualVideoImportRequest(BaseModel):
     video_path: str
@@ -1050,7 +1292,7 @@ class ManualVideoImportRequest(BaseModel):
 
 
 @app.post("/api/publisher/upload-videos")
-async def upload_direct_videos(
+def upload_direct_videos(
     files: List[UploadFile] = File(...),
     niche: str = Form(default="general"),
     language: str = Form(default="en"),
@@ -1082,14 +1324,14 @@ async def upload_direct_videos(
         try:
             raw_filename = file.filename or "video.mp4"
             base, ext = os.path.splitext(os.path.basename(raw_filename))
-            if not ext:
-                ext = ".mp4"
-            unique_name = f"pc_{uuid.uuid4().hex[:8]}_{base[:40]}{ext}"
+            if ext.lower() not in {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}:
+                raise ValueError("Unsupported video format.")
+            unique_name = f"pc_{uuid.uuid4().hex}{ext}"
             dest_path = os.path.join(shorts_dir, unique_name)
 
-            content = await file.read()
+            import shutil
             with open(dest_path, "wb") as f:
-                f.write(content)
+                shutil.copyfileobj(file.file, f, 1024 * 1024)
 
             # Detect duration accurately using OpenCV
             duration = 0.0
@@ -1158,8 +1400,11 @@ def import_video_to_publisher(payload: ManualVideoImportRequest):
     Manually imports a local video file into the publisher system.
     Registers it as a rendered video and optionally queues it for upload.
     """
-    if not os.path.exists(payload.video_path):
-        raise HTTPException(status_code=404, detail=f"Video file not found: {payload.video_path}")
+    from pathlib import Path
+    path = Path(payload.video_path).resolve()
+    if (not path.is_relative_to((Path(settings.STORAGE_DIR) / "rendered_shorts").resolve())
+            or not path.is_file() or path.suffix.lower() not in {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}):
+        raise HTTPException(400, "Use the file picker to import a video.")
 
     from app.db import save_rendered_video, add_to_publish_queue
     import datetime
@@ -1269,6 +1514,14 @@ def import_clips_from_job(payload: ImportFromJobRequest):
             dest_path = os.path.join(shorts_dir, unique_name)
             shutil.copy2(clip_filepath, dest_path)
 
+            from app.studio import require_signoff, file_hash
+            from pathlib import Path
+            try:
+                require_signoff(payload.job_id,clip.get("clip_index"),file_hash(Path(dest_path)))
+            except ValueError:
+                Path(dest_path).unlink(missing_ok=True)
+                raise
+
             # Get metadata from clip
             title = clip.get("title") or f"Clip {clip.get('clip_index', len(imported)+1)}"
             hook_text = clip.get("hook_text") or ""
@@ -1286,6 +1539,8 @@ def import_clips_from_job(payload: ImportFromJobRequest):
                 tags=tags,
                 settings={
                     "source": "clipping_job",
+                    "template": clip.get("subtitle_style"),
+                    "aspect_ratio": clip.get("aspect_ratio","9:16"),
                     "job_id": payload.job_id,
                     "clip_index": clip.get("clip_index"),
                     "clip_id": clip.get("clip_id"),
@@ -1328,7 +1583,7 @@ def import_clips_from_job(payload: ImportFromJobRequest):
 
 
 @app.post("/api/publisher/import-zip")
-async def import_zip_to_publisher(
+def import_zip_to_publisher(
     file: UploadFile = File(...),
     niche: str = Form(default="general"),
     language: str = Form(default="en"),
@@ -1341,22 +1596,23 @@ async def import_zip_to_publisher(
     Extracts them all, imports each to the rendered_videos DB,
     and optionally queues all for scheduled upload.
     """
-    if not file.filename or not file.filename.endswith(".zip"):
+    if not file.filename or not file.filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="Please upload a .zip file containing video files.")
 
     import zipfile
-    import io
+    import shutil
     from app.db import save_rendered_video
 
     extract_dir = os.path.join(settings.STORAGE_DIR, "rendered_shorts", f"import_{uuid.uuid4().hex[:8]}")
     os.makedirs(extract_dir, exist_ok=True)
 
-    content = await file.read()
     imported_videos = []
     errors = []
 
     try:
-        with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        with zipfile.ZipFile(file.file) as zf:
+            if sum(entry.file_size for entry in zf.infolist()) > 10 * 1024**3 or len(zf.infolist()) > 500:
+                raise HTTPException(400, "Import up to 500 files or 10 GB at a time.")
             video_extensions = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
             video_files = [
                 name for name in zf.namelist()
@@ -1371,9 +1627,9 @@ async def import_zip_to_publisher(
                 try:
                     # Extract video
                     safe_name = os.path.basename(vf)
-                    dest_path = os.path.join(extract_dir, safe_name)
+                    dest_path = os.path.join(extract_dir, uuid.uuid4().hex + os.path.splitext(safe_name)[1])
                     with zf.open(vf) as src, open(dest_path, "wb") as dst:
-                        dst.write(src.read())
+                        shutil.copyfileobj(src, dst, 1024 * 1024)
 
                     title = os.path.splitext(safe_name)[0].replace("_", " ").replace("-", " ").title()
 
@@ -1400,7 +1656,6 @@ async def import_zip_to_publisher(
         "imported_count": len(imported_videos),
         "videos": imported_videos,
         "errors": errors,
-        "extract_dir": extract_dir,
     }
 
 
@@ -1666,6 +1921,18 @@ def edit_and_rerender_video(video_id: str, payload: VideoEditRenderRequest):
         "video_url": f"/api/videos/{video_id}/stream?v={int(time.time() * 1000)}",
         "has_original_backup": True,
     }
+
+
+from app.studio import router as studio_router
+app.include_router(studio_router)
+from app.pipeline.broll_catalog import router as catalog_router
+from app.pipeline.publisher.calendar import router as calendar_router
+app.include_router(catalog_router)
+from app.pipeline.visual_search import router as visual_router
+app.include_router(visual_router)
+app.include_router(calendar_router)
+from app.pipeline.publisher.watch import router as watch_router
+app.include_router(watch_router)
 
 
 

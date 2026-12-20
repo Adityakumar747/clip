@@ -1,4 +1,5 @@
 'use client';
+import './editor.css';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -15,17 +16,16 @@ import {
   Pause,
   Play,
   RefreshCw,
-  RotateCcw,
   Upload,
   Volume2,
   X,
   Zap,
   Activity,
-  Film,
   Gauge,
   Scissors,
   Send,
 } from 'lucide-react';
+import TitleStudio, { type Title } from './TitleStudio';
 import VideoTimelineEditorModal from '@/components/VideoTimelineEditorModal';
 
 import {
@@ -56,7 +56,7 @@ function fmtDuration(s: number) {
 }
 
 function clipVideoUrl(clip: ClipMeta): string {
-  const token = clip.updated_at || Date.now();
+  const token = clip.updated_at || clip.clip_id;
   return `${API_BASE_URL}${clip.download_url}?v=${token}`;
 }
 
@@ -74,7 +74,7 @@ function CopyButton({ text, label }: { text: string; label?: string }) {
       onClick={copy}
       className="flex items-center gap-1 text-xs text-zinc-400 hover:text-white transition-colors px-2 py-1 rounded-lg hover:bg-zinc-700"
     >
-      {copied ? <Check className="w-3 hand-3 text-green-400" /> : <Copy className="w-3 h-3" />}
+      {copied ? <Check className="w-3 h-3 text-green-400" /> : <Copy className="w-3 h-3" />}
       {label || (copied ? 'Copied!' : 'Copy')}
     </button>
   );
@@ -89,41 +89,56 @@ interface ClipStudioProps {
   onViewProgress?: () => void;
 }
 
-export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgress }: ClipStudioProps) {
-  // Clip selection
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [clips, setClips] = useState<ClipMeta[]>(jobData.clips || []);
+export default function ClipStudio(props: ClipStudioProps) {
+  const [index, select] = useState(0);
+  const clips = props.jobData.clips || [];
+  const safeIndex = Math.max(0, Math.min(index, clips.length - 1));
+  const active = clips[safeIndex];
+  return <ClipWorkspace key={[props.jobData.job_id, safeIndex, active?.clip_id, active?.updated_at].join(':')}
+    {...props} safeIndex={safeIndex} setActiveIndex={select} />;
+}
+
+function ClipWorkspace({jobData, onReset, onJobRefresh, onViewProgress, safeIndex, setActiveIndex}:
+  ClipStudioProps & {safeIndex: number; setActiveIndex: (n: number) => void}) {
+  const clips = jobData.clips || [];
+  const activeClip = clips[safeIndex];
+  const poll = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (poll.current) clearTimeout(poll.current); }, []);
 
   // Studio settings (pending — not yet applied)
   const [pendingSubtitle, setPendingSubtitle] = useState<string>(
-    clips[0]?.subtitle_style || 'bold_karaoke_yellow'
+    activeClip?.subtitle_style || 'bold_karaoke_yellow'
   );
   const [pendingFilter, setPendingFilter] = useState<string>(
-    clips[0]?.color_filter || 'none'
+    activeClip?.color_filter || 'none'
   );
   const [pendingMusicPreset, setPendingMusicPreset] = useState<string>(
-    clips[0]?.music_preset || 'none'
+    activeClip?.music_preset || 'none'
   );
-  const [pendingVolume, setPendingVolume] = useState<number>(0.15);
+  const [pendingVolume, setPendingVolume] = useState<number>(activeClip?.music_volume ?? .15);
   const [pendingSpeed, setPendingSpeed] = useState<PlaybackSpeed>(
-    (clips[0]?.speed as PlaybackSpeed) || 1
+    (activeClip?.speed as PlaybackSpeed) || 1
   );
-  const [customMusicPath, setCustomMusicPath] = useState<string | null>(null);
+  const previousTrack = (activeClip as ClipMeta & {custom_music_path?: string})?.custom_music_path || null;
+  const [customMusicPath, setCustomMusicPath] = useState<string | null>(previousTrack);
 
   // Presets & upload
   const [musicPresets, setMusicPresets] = useState<MusicPreset[]>([]);
   const [uploadingMusic, setUploadingMusic] = useState(false);
-  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(previousTrack?.split(/[/\\]/).pop() || null);
 
   // Re-render states
+  const [titles, setTitles] = useState<Title[]>(activeClip?.edit_plan?.title_fx || []);
   const [reRendering, setReRendering] = useState(false);
   const [reRenderError, setReRenderError] = useState<string | null>(null);
   const [batchRendering, setBatchRendering] = useState(false);
+  const [batchFields, setBatchFields]=useState<string[]>(['captions','filter']);
+  const [musicChanged,setMusicChanged]=useState(false);
   const [batchDone, setBatchDone] = useState(false);
 
   // Title editing
   const [editingTitle, setEditingTitle] = useState(false);
-  const [draftTitle, setDraftTitle] = useState('');
+  const [draftTitle, setDraftTitle] = useState(activeClip?.title || '');
   const [savingTitle, setSavingTitle] = useState(false);
   const [altTitlesOpen, setAltTitlesOpen] = useState(false);
 
@@ -133,47 +148,12 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
   const [speed, setSpeed] = useState<PlaybackSpeed>(1);
   const [timelineEditorOpen, setTimelineEditorOpen] = useState(false);
 
-  // Sync clips when jobData changes externally
-  useEffect(() => {
-    if (jobData.clips) {
-      setClips(jobData.clips);
-      if (jobData.clips.length > 0) {
-        setActiveIndex(prev => Math.min(Math.max(0, prev), jobData.clips.length - 1));
-      }
-    }
-  }, [jobData.clips]);
-
   // Load music presets on mount
   useEffect(() => {
     fetchMusicPresets()
       .then(setMusicPresets)
       .catch(() => {});
   }, []);
-
-  const safeIndex = clips.length > 0 ? Math.min(Math.max(0, activeIndex), clips.length - 1) : 0;
-  const activeClip = clips[safeIndex];
-
-  // Reset player when clip changes
-  useEffect(() => {
-    if (videoRef.current) {
-      videoRef.current.load();
-      videoRef.current.play().catch(() => {});
-      setPlaying(true);
-    }
-    setEditingTitle(false);
-    setAltTitlesOpen(false);
-    setReRenderError(null);
-    if (activeClip) {
-      setDraftTitle(activeClip.title || '');
-      setPendingSubtitle(activeClip.subtitle_style || 'bold_karaoke_yellow');
-      setPendingFilter(activeClip.color_filter || 'none');
-      setPendingMusicPreset(activeClip.music_preset || 'none');
-      if (activeClip.speed) {
-        setPendingSpeed(activeClip.speed as PlaybackSpeed);
-        setSpeed(activeClip.speed as PlaybackSpeed);
-      }
-    }
-  }, [safeIndex, activeClip?.clip_id, activeClip?.updated_at]);
 
   // Sync speed
   useEffect(() => {
@@ -205,6 +185,13 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
     const clipIndex = activeClip.clip_index ?? (safeIndex + 1);
 
     const payload: ReRenderPayload = {
+      edit_plan: activeClip.edit_plan ? {
+        ...activeClip.edit_plan,
+        title_fx: titles,
+        layers: {...activeClip.edit_plan.layers, music: musicChanged ? !!customMusicPath || pendingMusicPreset !== 'none' : activeClip.edit_plan.layers.music},
+        music: {preset: pendingMusicPreset, volume: pendingVolume,
+          file: customMusicPath?.split(/[/\\]/).pop() || (pendingMusicPreset === activeClip.music_preset ? activeClip.edit_plan.music?.file : undefined)}
+      } : undefined,
       subtitle_style: pendingSubtitle,
       color_filter: pendingFilter,
       music_preset: pendingMusicPreset,
@@ -219,35 +206,29 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
         ...updated,
         updated_at: Date.now(),
       };
-      setClips(prev => {
-        const next = [...prev];
-        next[safeIndex] = updatedWithTimestamp;
-        return next;
-      });
-
-      // Force video element to reload cleanly
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.load();
-          videoRef.current.playbackRate = pendingSpeed;
-          videoRef.current.play().catch(() => {});
-          setPlaying(true);
-        }
-      }, 150);
-    } catch (e: any) {
-      setReRenderError(e.message || 'Re-render failed');
+      onJobRefresh({...jobData, clips: clips.map((c, i) => i === safeIndex ? updatedWithTimestamp : c)});
+    } catch (e: unknown) {
+      setReRenderError(e instanceof Error ? e.message : 'Re-render failed');
     } finally {
       setReRendering(false);
     }
-  }, [activeClip, safeIndex, jobData.job_id, pendingSubtitle, pendingFilter, pendingMusicPreset, pendingVolume, customMusicPath, pendingSpeed]);
+  }, [activeClip, titles, safeIndex, jobData, clips, onJobRefresh, pendingSubtitle, pendingFilter, pendingMusicPreset, pendingVolume, customMusicPath, pendingSpeed, musicChanged]);
 
   // ── Apply style to ALL clips ───────────────────────────────────────────
   const handleApplyAll = async () => {
+    if(!activeClip||!batchFields.length||!window.confirm('Apply '+batchFields.join(', ')+' to '+clips.length+' clips? Locked layers and original cuts are preserved.'))return;
     setBatchRendering(true);
     setBatchDone(false);
     setReRenderError(null);
 
     const payload: ReRenderPayload = {
+      batch_fields:batchFields,aspect_ratio:activeClip.aspect_ratio,video_quality:activeClip.video_quality,
+      reframe_mode:activeClip.reframe_mode,crop_offset_x:activeClip.crop_offset_x,
+      split_left_x:activeClip.split_left_x,split_right_x:activeClip.split_right_x,
+      custom_subtitle_style:activeClip.custom_subtitle_style,
+      edit_plan:activeClip.edit_plan?{...activeClip.edit_plan,title_fx:titles,
+        music:{...activeClip.edit_plan.music,preset:pendingMusicPreset,volume:pendingVolume},
+        layers:{...activeClip.edit_plan.layers,music:musicChanged?pendingMusicPreset!=='none':activeClip.edit_plan.layers.music}}:undefined,
       subtitle_style: pendingSubtitle,
       color_filter: pendingFilter,
       music_preset: pendingMusicPreset,
@@ -258,24 +239,28 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
 
     try {
       await reRenderAllClips(jobData.job_id, payload);
-      // Poll until done
-      const poll = setInterval(async () => {
-        const res = await fetch(`${API_BASE_URL}/api/jobs/${jobData.job_id}`);
-        if (!res.ok) return;
-        const data: JobStatusResponse = await res.json();
-        if (data.status === 'done' || data.status === 'rendering') {
-          setClips(data.clips);
-          onJobRefresh(data);
+      const check = async () => {
+        try {
+          const res = await fetch(`${API_BASE_URL}/api/jobs/${jobData.job_id}`);
+          if (!res.ok) throw new Error('Could not check render progress.');
+          const data: JobStatusResponse = await res.json();
+          if (data.status === 'error' || data.status === 'cancelled') throw new Error(data.error || 'Batch render interrupted.');
           if (data.status === 'done') {
-            clearInterval(poll);
             setBatchRendering(false);
+            if(data.batch_error){setReRenderError(data.batch_error);onJobRefresh(data);return;}
             setBatchDone(true);
-            setTimeout(() => setBatchDone(false), 3000);
+            onJobRefresh(data);
+            return;
           }
+          poll.current = setTimeout(check, 2500);
+        } catch (error) {
+          setBatchRendering(false);
+          setReRenderError(error instanceof Error ? error.message : 'Could not check progress.');
         }
-      }, 2500);
-    } catch (e: any) {
-      setReRenderError(e.message || 'Batch re-render failed');
+      };
+      poll.current = setTimeout(check, 2500);
+    } catch (e: unknown) {
+      setReRenderError(e instanceof Error ? e.message : 'Batch re-render failed');
       setBatchRendering(false);
     }
   };
@@ -289,9 +274,9 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
       const result = await uploadMusic(file);
       setCustomMusicPath(result.music_path);
       setUploadedFileName(file.name);
-      setPendingMusicPreset('none'); // custom overrides preset
-    } catch (err: any) {
-      setReRenderError(err.message || 'Music upload failed');
+      setPendingMusicPreset('custom');setMusicChanged(true);
+    } catch (err: unknown) {
+      setReRenderError(err instanceof Error ? err.message : 'Music upload failed');
     } finally {
       setUploadingMusic(false);
     }
@@ -299,6 +284,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
 
   const clearCustomMusic = () => {
     setCustomMusicPath(null);
+    setPendingMusicPreset('none');setMusicChanged(true);
     setUploadedFileName(null);
   };
 
@@ -309,14 +295,10 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
     const clipIndex = activeClip.clip_index ?? (safeIndex + 1);
     try {
       await updateClipTitle(jobData.job_id, clipIndex, draftTitle.trim());
-      setClips(prev => {
-        const next = [...prev];
-        next[safeIndex] = { ...next[safeIndex], title: draftTitle.trim() };
-        return next;
-      });
+      onJobRefresh({...jobData, clips: clips.map((clip, i) => i === safeIndex ? {...clip, title: draftTitle.trim()} : clip)});
       setEditingTitle(false);
-    } catch (e: any) {
-      setReRenderError(e.message || 'Failed to save title');
+    } catch (e: unknown) {
+      setReRenderError(e instanceof Error ? e.message : 'Failed to save title');
     } finally {
       setSavingTitle(false);
     }
@@ -343,7 +325,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
   const isRenderingInProgress = jobData.status === 'rendering';
 
   return (
-    <div className="min-h-screen">
+    <div className="cs-themed min-h-screen">
       <VideoTimelineEditorModal
         isOpen={timelineEditorOpen}
         onClose={() => setTimelineEditorOpen(false)}
@@ -359,15 +341,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
         onSaved={updated => {
           const updatedClip = updated as ClipMeta;
           const next = clips.map((c, idx) => (idx === safeIndex ? updatedClip : c));
-          setClips(next);
           onJobRefresh({ ...jobData, clips: next });
-          setTimeout(() => {
-            if (videoRef.current) {
-              videoRef.current.load();
-              videoRef.current.play().catch(() => {});
-              setPlaying(true);
-            }
-          }, 150);
         }}
       />
       {/* ── Top Bar ── */}
@@ -467,24 +441,19 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
               key={`video-player-${activeClip.clip_id}-${activeClip.updated_at || 0}-${activeClip.subtitle_style}-${activeClip.color_filter}`}
               ref={videoRef}
               src={clipVideoUrl(activeClip)}
-              className="w-full h-full object-cover"
+              className="w-full h-full object-contain"
               playsInline
               autoPlay
               onEnded={() => setPlaying(false)}
               onPlay={() => setPlaying(true)}
               onPause={() => setPlaying(false)}
-              onError={() => {
-                setTimeout(() => {
-                  if (videoRef.current) {
-                    videoRef.current.load();
-                  }
-                }, 400);
-              }}
+              onError={() => setReRenderError('Playback unavailable. Download the MP4 or render a new version.')}
+              controls
             />
 
             {/* Play/Pause overlay */}
             <div
-              className="absolute inset-0 flex items-center justify-center cursor-pointer"
+              className="absolute inset-x-0 top-0 bottom-14 flex items-center justify-center cursor-pointer"
               onClick={togglePlay}
             >
               <div className={`w-16 h-16 rounded-full bg-black/50 backdrop-blur-sm flex items-center justify-center transition-opacity duration-200 ${playing ? 'opacity-0 group-hover:opacity-100' : 'opacity-100'}`}>
@@ -582,7 +551,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
             {/* Score + Duration row */}
             <div className="flex flex-wrap gap-2">
               <span className="flex items-center gap-1.5 text-xs bg-emerald-900/40 text-emerald-300 border border-emerald-800/60 px-3 py-1.5 rounded-full font-semibold">
-                <Zap className="w-3 h-3" /> {activeClip.score}/10 viral score
+                <Zap className="w-3 h-3" /> {activeClip.score == null ? "Auto Edit" : activeClip.score + (activeClip.edit_plan?.selection_method==="local"?"/10 local estimate":"/10 viral score")}
               </span>
               <span className="text-xs bg-zinc-800 text-zinc-300 border border-zinc-700 px-3 py-1.5 rounded-full">
                 ⏱ {fmtDuration(activeClip.duration)}
@@ -624,7 +593,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setTimelineEditorOpen(true)}
+                disabled={reRendering || batchRendering || uploadingMusic} onClick={() => { videoRef.current?.pause(); setTimelineEditorOpen(true); }}
                 className="flex items-center justify-center gap-2 w-full text-sm font-bold bg-zinc-800 hover:bg-amber-600/20 text-amber-300 hover:text-amber-200 border border-amber-500/40 rounded-xl px-4 py-3 transition-all"
               >
                 <Scissors className="w-4 h-4" /> Edit in Timeline
@@ -634,8 +603,11 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
                 download={`clip_${activeClip.clip_index ?? safeIndex + 1}.mp4`}
                 className="flex items-center justify-center gap-2 w-full text-sm font-semibold bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white rounded-xl px-4 py-3 transition-all hover:shadow-lg hover:shadow-purple-500/20"
               >
-                <Download className="w-4 h-4" /> Download This Clip
+                <Download className="w-4 h-4" /> Download MP4
               </a>
+              {activeClip.srt_url && <a className="cs-btn sm:col-span-2" download href={API_BASE_URL + activeClip.srt_url}>
+                <Download size={15}/> Download subtitles (.srt)
+              </a>}
             </div>
           </div>
 
@@ -655,7 +627,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
               {clips.map((clip, i) => (
                 <button
                   key={`clip-rail-${i}-${clip.clip_id || 'x'}-${clip.updated_at || 0}`}
-                  onClick={() => setActiveIndex(i)}
+                  disabled={batchRendering || reRendering} onClick={() => setActiveIndex(i)}
                   className={`relative w-full rounded-xl overflow-hidden border-2 transition-all ${
                     i === safeIndex
                       ? 'border-purple-500 shadow-lg shadow-purple-500/30'
@@ -684,16 +656,16 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
           {/* ── Navigation arrows (mobile) ── */}
           <div className="flex items-center justify-between xl:hidden">
             <button
-              disabled={safeIndex === 0}
-              onClick={() => setActiveIndex(i => i - 1)}
+              disabled={batchRendering || reRendering || safeIndex === 0}
+              onClick={() => setActiveIndex(safeIndex - 1)}
               className="flex items-center gap-2 text-sm text-zinc-400 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed bg-zinc-900 border border-zinc-800 px-4 py-2 rounded-xl transition-all"
             >
               <ChevronLeft className="w-4 h-4" /> Prev
             </button>
             <span className="text-sm text-zinc-500">{safeIndex + 1} / {clips.length}</span>
             <button
-              disabled={safeIndex === clips.length - 1}
-              onClick={() => setActiveIndex(i => i + 1)}
+              disabled={batchRendering || reRendering || safeIndex === clips.length - 1}
+              onClick={() => setActiveIndex(safeIndex + 1)}
               className="flex items-center gap-2 text-sm text-zinc-400 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed bg-zinc-900 border border-zinc-800 px-4 py-2 rounded-xl transition-all"
             >
               Next <ChevronRight className="w-4 h-4" />
@@ -704,6 +676,20 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
         {/* ═══════════════════ RIGHT – Style Sidebar ═══════════════════ */}
         <div className="space-y-4">
 
+          {activeClip.edit_plan && <div className="space-y-1 text-sm bg-zinc-900 text-zinc-300 p-4 rounded-2xl">
+            <strong>Edit summary</strong>
+            <p>{activeClip.edit_plan.zooms?.length || 0} zooms · {activeClip.edit_plan.broll?.length || 0} cutaways · {activeClip.edit_plan.sfx?.length || 0} sounds</p>
+            {activeClip.edit_plan.story?.hook && <p>Opening · {activeClip.edit_plan.story.hook}</p>}
+            {activeClip.edit_plan.story?.payoff && <p>Ending · {activeClip.edit_plan.story.payoff}</p>}
+            {activeClip.edit_plan.beat_count !== undefined && <p>{activeClip.edit_plan.beat_count} music beats detected</p>}
+            {activeClip.edit_plan.stock_notice && <p className="text-amber-300">{activeClip.edit_plan.stock_notice}</p>}
+          </div>}
+          {activeClip.edit_plan && <details className="min-w-0 rounded-2xl border border-zinc-700 bg-zinc-950">
+            <summary className="cursor-pointer px-4 py-3 text-sm font-bold text-amber-300">Title effects · Behind person ({titles.length})</summary>
+            <TitleStudio key={activeClip.clip_id} titles={titles} setTitles={setTitles}
+              jobId={jobData.job_id} clipIndex={activeClip.clip_index ?? safeIndex + 1} />
+            <p className="text-xs px-4 pb-4 text-zinc-400">Use Re-render this clip to save. Titles apply only to this clip.</p>
+          </details>}
           {/* ── Subtitle Style ── */}
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
             <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wide mb-3">Subtitle Style</p>
@@ -805,7 +791,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
                 {musicPresets.map(p => (
                   <button
                     key={p.id}
-                    onClick={() => setPendingMusicPreset(p.id)}
+                    onClick={() => {setPendingMusicPreset(p.id);setCustomMusicPath(null);setUploadedFileName(null);setMusicChanged(true);}}
                     className={`flex items-center gap-2 p-2.5 rounded-xl border text-left transition-all ${
                       pendingMusicPreset === p.id
                         ? 'border-purple-500 bg-purple-500/10 text-white'
@@ -861,10 +847,8 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
                   type="button"
                   onClick={() => {
                     setPendingSpeed(s);
-                    setSpeed(s);
-                    if (videoRef.current) {
-                      videoRef.current.playbackRate = s;
-                    }
+                    // Export already contains the last speed. Preview only the relative change.
+                    setSpeed((s / (activeClip.speed || 1)) as PlaybackSpeed);
                   }}
                   className={`py-2 px-1 rounded-xl text-xs font-bold transition-all border text-center ${
                     pendingSpeed === s
@@ -885,17 +869,22 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
           <div className="space-y-2">
             <button
               onClick={handlePreview}
-              disabled={reRendering || batchRendering}
+              disabled={reRendering || batchRendering || uploadingMusic}
               className="w-full flex items-center justify-center gap-2 text-sm font-bold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl px-4 py-3.5 transition-all hover:shadow-lg hover:shadow-purple-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {reRendering
                 ? <><Loader2 className="w-4 h-4 animate-spin" /> Re-rendering…</>
-                : <><RefreshCw className="w-4 h-4" /> Preview with Selected Style</>
+                : <><RefreshCw className="w-4 h-4" /> Re-render this clip</>
               }
             </button>
+            <details className="py-2 text-sm"><summary className="cursor-pointer">Copy settings · {batchFields.length} selected</summary>
+              <p className="text-xs py-2">Preserve locked tracks, individual words and trims. Timed effects adapt to each clip.</p>
+              <div className="grid grid-cols-2 gap-2">{['titles','captions','filter','music','speed','framing','zooms','broll','sfx','clean_audio','output'].map(key=>
+                <label key={key} className="capitalize"><input type="checkbox" checked={batchFields.includes(key)} onChange={e=>setBatchFields(fields=>e.target.checked?[...fields,key]:fields.filter(f=>f!==key))}/> {key.replace('_',' ')}</label>)}</div>
+            </details>
             <button
               onClick={handleApplyAll}
-              disabled={reRendering || batchRendering}
+              disabled={!batchFields.length || reRendering || batchRendering || uploadingMusic}
               className="w-full flex items-center justify-center gap-2 text-sm font-semibold text-zinc-300 hover:text-white border border-zinc-700 hover:border-zinc-500 bg-zinc-900 hover:bg-zinc-800 rounded-xl px-4 py-3 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {batchRendering
@@ -908,6 +897,7 @@ export default function ClipStudio({ jobData, onReset, onJobRefresh, onViewProgr
           {/* ── Send to Publisher ── */}
           <button
             onClick={() => {
+              videoRef.current?.pause();
               // Dispatch custom event to open Send to Publisher from ResultsGallery if accessible
               window.dispatchEvent(new CustomEvent('open-send-to-publisher', { detail: { job_id: jobData.job_id } }));
             }}

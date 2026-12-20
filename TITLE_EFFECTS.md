@@ -1,0 +1,9 @@
+# Title effects
+
+Choose Clipper → Auto Edit → Title effects, or expand Title effects in a processed clip's style panel. Choose a look, replace the example words, and render a preview. Add layer duplicates the current settings immediately after that layer. Set matching start times to overlap titles. Select a numbered layer to edit it. Use the trash button to remove it. Re-render this clip replaces the edited MP4. Download a copy first if you need the previous version.
+
+- Up to five timed titles, 1–8 seconds each. Times refer to the edited output. Titles past the end cannot render. Titles that span the end are truncated.
+- Preview is a silent 396 × 704 draft. Over a 12-second span only the selected layer is shown. The small gallery loops are sample videos. Without a local upload the form uses the stock portrait, including when you paste a link. The existing clip preview uses its rendered frames. When replacing previously exported titles it uses the original source with an approximate start offset.
+- Behind person and background treatments use RVM at 24 matte frames per second. Expect some edge errors on hair, hands and fast movement. Multiple depth layers add CPU work. On Linux install fonts for your scripts. Windows uses Nirmala UI for Devanagari.
+- Install backend requirements and FFmpeg with libass. Set RVM_MODEL_PATH to the local MobileNetV3 float32 ONNX model or put it at backend/models/rvm.onnx. Model files stay outside Git. See [Robust Video Matting](https://github.com/PeterL1n/RobustVideoMatting) for model information.
+- Run python -B build_title_demos.py from backend to rebuild the sample MP4s from frontend/src/lib/titleLooks.json. Run python -B -m unittest test_auto_edit test_title_fx for backend checks. The sample portrait comes from [Pexels photo 2379004](https://www.pexels.com/photo/2379004/) under the [Pexels license](https://www.pexels.com/license/). It illustrates the effect only.

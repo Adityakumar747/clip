@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ClipStudio · Team review</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none}body{margin:0;background:#18191b;color:#fcfaf7;font:15px/1.5 system-ui,sans-serif}
+main{max-width:870px;margin:3vh auto;padding:20px}h1{font-size:26px;letter-spacing:-1px}
+article{display:grid;grid-template-columns:1fr 1fr;gap:24px}video{width:100%;max-height:76vh;border-radius:16px;background:black}
+form{display:grid;gap:10px}input,button,textarea,select{background:#26272b;border:1px solid #464749;border-radius:10px;color:inherit;font:inherit;padding:11px}
+button{cursor:pointer}form button{background:#ffd34d;color:#18191b;font-weight:700}
+p{overflow-wrap:anywhere;border-bottom:1px solid #464749;padding-bottom:16px}small{color:#c5c2bc}
+@media(max-width:620px){article{display:block}video{max-height:44vh}form{margin:16px 0}}
+</style>
+<main>
+<h1>ClipStudio · Team review</h1>
+<p id="message" role="status">Opening this export…</p>
+<form id="login" hidden>
+<label>Reviewer account <input name="username" required maxlength="50" autocomplete="username"></label>
+<label>Passphrase <input type="password" name="password" required maxlength="256" autocomplete="current-password"></label>
+<button>Sign in</button>
+</form>
+<article>
+<video controls playsinline></video>
+<div>
+<form hidden>
+<input required placeholder="Your name" aria-label="Your name" maxlength="50" name="author">
+<input hidden type="password" autocomplete="off" maxlength="80" name="code" placeholder="Private approval code" aria-label="Private approval code">
+<select name="decision" aria-label="Decision"><option>Comment</option><option>Approved</option><option>Changes requested</option></select>
+<textarea name="note" maxlength="1000" rows="3" placeholder="Add feedback at the current frame" aria-label="Note"></textarea>
+<button>Leave feedback</button>
+</form>
+<small>Everyone with this link can watch and read comments. Names are self-reported.</small>
+<div id="notes"></div>
+</div>
+</article>
+</main>
+<script>
+const video=document.querySelector('video'), form=document.querySelector('article form'), login=document.getElementById('login');
+const message=document.getElementById('message'), list=document.getElementById('notes');
+const headers={'Review-Key':location.hash.slice(1),'Content-Type':'application/json'};
+async function load(path,data){
+  const response=await fetch('/api/review/'+path,{headers,method:data?'POST':'GET',body:data?JSON.stringify(data):undefined,cache:'no-store'});
+  if(response.status===401){
+    login.hidden=false;form.hidden=true;video.pause();
+    if(video.src)URL.revokeObjectURL(video.src);
+    video.removeAttribute('src');video.load();list.replaceChildren();
+  }
+  if([401,403,409,429].includes(response.status))throw new Error((await response.json()).detail);
+  if(!response.ok)throw new Error(response.status===422?'Enter your name and feedback.':'This link has expired or was revoked.');
+  return response;
+}
+function draw(items){
+  list.replaceChildren();
+  for(const item of items){
+    const p=document.createElement('p'), jump=document.createElement('button');
+    jump.textContent=item.seconds.toFixed(1)+'s';
+    jump.onclick=()=>{video.currentTime=item.seconds;video.pause()};
+    p.append(jump,' '+item.author+' · '+item.decision,document.createElement('br'),item.note);
+    list.append(p);
+  }
+}
+form.addEventListener('submit',async e=>{
+  e.preventDefault();video.pause();
+  const button=form.querySelector('button');
+  button.disabled=true;
+  try {
+    const data={...Object.fromEntries(new FormData(form)),seconds:video.currentTime};
+    draw(await (await load('notes',data)).json());
+    form.elements.note.value='';
+    message.textContent='Feedback saved at '+data.seconds.toFixed(1)+'s.';
+  }catch(err){message.textContent=err.message}
+  finally{button.disabled=false}
+});
+login.addEventListener('submit',async e=>{
+  e.preventDefault();
+  const button=login.querySelector('button');
+  button.disabled=true;
+  try{
+    const result=await (await load('login',Object.fromEntries(new FormData(login)))).json();
+    headers['Review-Session']=result.session;
+    login.reset();login.hidden=true;
+    await openReview();
+  }catch(err){message.textContent=err.message}
+  finally{button.disabled=false}
+});
+async function openReview(){
+  try{
+    const access=await (await load('access')).json();
+    message.textContent='Opening this export…';
+    video.src=URL.createObjectURL(await (await load('media')).blob());
+    draw(await (await load('notes')).json());
+    message.textContent='Pause on a frame to add a timed note or approve this version.';
+    form.hidden=access.role==='viewer';
+    const help=document.querySelector('small');
+    if(access.role==='viewer')message.textContent='View only. Comments and approvals are disabled.';
+    if(access.role==='commenter'){
+      for (const option of Array.from(form.elements.decision.options))if(option.value==='Approved')option.remove();
+      message.textContent='Pause to leave a comment or request changes.';
+    }
+    if(access.authenticated||access.role==='approver'){
+      form.elements.author.value=access.name;
+      form.elements.author.readOnly=true;
+      help.textContent='Signed in as '+access.name+'. Access is restricted to this version. Sessions last one hour.';
+    }
+    if(access.role==='approver'&&!access.authenticated){
+      form.elements.code.hidden=false;
+      form.elements.code.required=true;
+      help.textContent='Use the code sent separately by the project owner. Approval applies to this exact video.';
+    }
+    const timer=setInterval(async()=>{
+      try{draw(await (await load('notes')).json())}
+      catch(err){clearInterval(timer);message.textContent=err.message;form.hidden=true}
+    },15000);
+  }catch(err){message.textContent=err.message}
+}
+openReview();
+</script>
+</html>

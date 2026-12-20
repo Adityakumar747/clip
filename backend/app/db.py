@@ -2,21 +2,40 @@ import os
 import sqlite3
 import json
 import uuid
-import datetime
+import threading
+from contextlib import closing
 from typing import List, Dict, Any, Optional
+from app.config import settings
+from app.account_storage import seal, unseal
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "..", "storage", "studio.db")
+DB_PATH = os.path.abspath(os.path.join(settings.STORAGE_DIR, "studio.db"))
+_initialized = set()
+_init_lock = threading.Lock()
 
 
 def get_db_connection():
+    if DB_PATH not in _initialized or not os.path.exists(DB_PATH):
+        with _init_lock:
+            if DB_PATH not in _initialized or not os.path.exists(DB_PATH):
+                init_db()
+    return _connect()
+
+
+def _connect():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     return conn
 
 
 def init_db():
-    conn = get_db_connection()
+    with closing(_connect()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _migrate(conn)
+    _initialized.add(DB_PATH)
+
+
+def _migrate(conn):
     cursor = conn.cursor()
 
     # Channels / Accounts (YouTube & Instagram)
@@ -99,15 +118,38 @@ def init_db():
     )
     """)
 
-    conn.commit()
-    conn.close()
-
-
-# Ensure DB initialized on module import
-try:
-    init_db()
-except Exception as e:
-    print(f"Warning: SQLite init failed: {e}")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS publisher_settings (
+        id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0
+    )""")
+    cursor.execute("INSERT OR IGNORE INTO publisher_settings(id) VALUES(1)")
+    # Legacy rows lack an explicit approval and must stay drafts after upgrading.
+    columns = {r[1] for r in cursor.execute("PRAGMA table_info(publish_queue)")}
+    for name, typ in {
+        "approval": "TEXT", "timezone": "TEXT", "claimed_at": "TEXT",
+        "remote_id": "TEXT", "metrics": "TEXT", "published_at": "TEXT",
+        "posted_title": "TEXT", "posted_channel": "TEXT", "media_hash": "TEXT", "policy": "TEXT",
+        "post_copy": "TEXT", "post_context": "TEXT",
+    }.items():
+        if name not in columns:
+            cursor.execute(f"ALTER TABLE publish_queue ADD COLUMN {name} {typ}")
+    cursor.execute("""CREATE UNIQUE INDEX IF NOT EXISTS once_per_file
+        ON publish_queue(media_hash,channel_id) WHERE media_hash IS NOT NULL
+        AND status IN ('pending','uploading','published','uncertain')""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS posting_rules (
+        channel_id TEXT PRIMARY KEY, policy TEXT NOT NULL)""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS metric_snapshots (
+        queue_id TEXT NOT NULL, sampled_at TEXT NOT NULL, data TEXT NOT NULL,
+        PRIMARY KEY(queue_id,sampled_at))""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS metric_preferences (
+        id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0)""")
+    cursor.execute("INSERT OR IGNORE INTO metric_preferences(id) VALUES(1)")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS worker_ticks (
+        name TEXT PRIMARY KEY, at TEXT NOT NULL)""")
+    cursor.execute("""CREATE UNIQUE INDEX IF NOT EXISTS queue_once
+        ON publish_queue(video_id,channel_id) WHERE approval IS NOT NULL
+        AND status IN ('pending','uploading','published','uncertain')""")
+    cursor.execute("""CREATE INDEX IF NOT EXISTS queue_due
+        ON publish_queue(status, scheduled_time)""")
 
 
 # Helper functions
@@ -116,7 +158,7 @@ def save_channel(platform: str, name: str, niche: str = "general", target_audien
     conn = get_db_connection()
     conn.execute(
         "INSERT INTO channels (id, platform, name, niche, target_audience, credentials_json) VALUES (?, ?, ?, ?, ?, ?)",
-        (channel_id, platform, name, niche, target_audience, json.dumps(credentials or {}))
+        (channel_id, platform, name, niche, target_audience, seal(json.dumps(credentials or {})))
     )
     conn.commit()
     conn.close()
@@ -124,10 +166,27 @@ def save_channel(platform: str, name: str, niche: str = "general", target_audien
 
 
 def list_channels() -> List[Dict[str, Any]]:
-    conn = get_db_connection()
-    rows = conn.execute("SELECT * FROM channels ORDER BY created_at DESC").fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    with closing(get_db_connection()) as conn:
+        rows = conn.execute("SELECT * FROM channels ORDER BY created_at DESC").fetchall()
+    result = []
+    for row in rows:
+        channel = dict(row)
+        raw = channel.pop("credentials_json")
+        channel["configured"] = has_credentials(channel["platform"], raw)
+        result.append(channel)
+    return result
+
+
+def has_credentials(platform, raw):
+    try:
+        data = json.loads(unseal(raw))
+        keys = {"youtube": ("client_id", "client_secret", "refresh_token"),
+                "instagram": ("ig_user_id", "access_token")}.get(platform)
+        return bool(keys and isinstance(data, dict) and
+                    all(isinstance(data.get(k), str) and data[k].strip() for k in keys)
+                    and (platform != "instagram" or data["ig_user_id"].isdigit()))
+    except (TypeError, ValueError):
+        return False
 
 
 def update_channel(channel_id: str, name: Optional[str] = None, niche: Optional[str] = None, target_audience: Optional[str] = None, credentials: Optional[Dict[str, Any]] = None):
@@ -145,7 +204,7 @@ def update_channel(channel_id: str, name: Optional[str] = None, niche: Optional[
         params.append(target_audience)
     if credentials is not None:
         updates.append("credentials_json = ?")
-        params.append(json.dumps(credentials) if isinstance(credentials, dict) else str(credentials))
+        params.append(seal(json.dumps(credentials) if isinstance(credentials, dict) else str(credentials)))
 
     if updates:
         params.append(channel_id)
@@ -188,9 +247,9 @@ def save_rendered_video(project_id: str, language: str, title: str, hook_text: s
     return vid_id
 
 
-def list_rendered_videos(limit: int = 50) -> List[Dict[str, Any]]:
+def list_rendered_videos(limit: int = 500) -> List[Dict[str, Any]]:
     conn = get_db_connection()
-    rows = conn.execute("SELECT * FROM rendered_videos ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    rows = conn.execute("SELECT * FROM rendered_videos ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,)).fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
@@ -246,10 +305,16 @@ def add_to_publish_queue(video_id: str, platform: str, channel_id: Optional[str]
 def list_publish_queue() -> List[Dict[str, Any]]:
     conn = get_db_connection()
     query = """
-    SELECT q.*, v.title as video_title, v.language, v.video_path, v.niche
+    SELECT q.id, q.video_id, q.channel_id, q.platform, q.privacy, q.scheduled_time,
+        q.timezone, q.status, q.post_copy, q.published_at, q.external_url, q.created_at,
+        q.approval IS NOT NULL AS approved,
+        CASE WHEN q.approval IS NOT NULL THEN q.log_message END AS log_message,
+        COALESCE(q.posted_title,v.title) AS video_title, v.language, v.niche,
+        COALESCE(q.posted_channel,c.name) AS channel_name
     FROM publish_queue q
     LEFT JOIN rendered_videos v ON q.video_id = v.id
-    ORDER BY q.created_at DESC
+    LEFT JOIN channels c ON q.channel_id = c.id
+    ORDER BY q.created_at DESC, q.rowid DESC
     """
     rows = conn.execute(query).fetchall()
     conn.close()

@@ -1,9 +1,9 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { Download, Calendar, CheckCircle2, Play, Sparkles, Send, Globe, Scissors } from 'lucide-react';
+import React, { useState } from 'react';
+import { Download, Calendar, CheckCircle2, Globe, Scissors } from 'lucide-react';
 import { API_BASE_URL } from '@/lib/constants';
-import { RenderedShortResult, scheduleBulkUpload } from '@/lib/shortsApi';
+import { RenderedShortResult } from '@/lib/shortsApi';
 import VideoTimelineEditorModal from '@/components/VideoTimelineEditorModal';
 import { VideoEditRenderResult } from '@/lib/studioApi';
 
@@ -14,42 +14,14 @@ interface ShortsPreviewProps {
 }
 
 export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPreviewProps) {
-  const [items, setItems] = useState<RenderedShortResult[]>(results);
+  const [editedItems, setEditedItems] = useState<{source: RenderedShortResult[]; items: RenderedShortResult[]}>();
+  const items = editedItems?.source === results ? editedItems.items : results;
   const [editingVideoId, setEditingVideoId] = useState<string | null>(null);
-  const [scheduledIds, setScheduledIds] = useState<string[]>([]);
-  const [isScheduling, setIsScheduling] = useState(false);
-  const [scheduleSuccess, setScheduleSuccess] = useState<string | null>(null);
 
-  useEffect(() => {
-    setItems(results);
-  }, [results]);
-
-  const handleScheduleVideo = async (video: RenderedShortResult) => {
-    setIsScheduling(true);
-    try {
-      await scheduleBulkUpload([video.video_id], 'youtube', undefined, 'unlisted', 'daily_10pm');
-      setScheduledIds((prev) => [...prev, video.video_id]);
-      setScheduleSuccess(`Queued "${video.title}" for Daily 10:00 PM drop!`);
-    } catch (err: any) {
-      alert(err.message || 'Failed to schedule');
-    } finally {
-      setIsScheduling(false);
-    }
-  };
-
-  const handleScheduleAll = async () => {
-    setIsScheduling(true);
-    try {
-      const allIds = items.map((r) => r.video_id);
-      await scheduleBulkUpload(allIds, 'youtube', undefined, 'unlisted', 'daily_10pm');
-      setScheduledIds(allIds);
-      setScheduleSuccess(`Queued all ${items.length} videos for scheduled bulk release!`);
-    } catch (err: any) {
-      alert(err.message || 'Failed to schedule all');
-    } finally {
-      setIsScheduling(false);
-    }
-  };
+  function openPublisher(videos: RenderedShortResult[]) {
+    sessionStorage.setItem('publisherSelection', JSON.stringify(videos.map(video => video.video_id)));
+    onGoToPublisher();
+  }
 
   return (
     <div className="w-full max-w-5xl mx-auto space-y-6">
@@ -59,8 +31,7 @@ export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPrevi
         target={editingVideoId ? { kind: 'video', videoId: editingVideoId } : null}
         onSaved={res => {
           const edited = res as VideoEditRenderResult;
-          setItems(prev =>
-            prev.map(v =>
+          setEditedItems({source: results, items: items.map(v =>
               v.video_id === edited.video_id
                 ? {
                     ...v,
@@ -71,7 +42,7 @@ export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPrevi
                   }
                 : v
             )
-          );
+          });
         }}
       />
       {/* Top Banner */}
@@ -96,32 +67,18 @@ export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPrevi
             Create Another Reel
           </button>
           <button
-            onClick={handleScheduleAll}
-            disabled={isScheduling || scheduledIds.length === items.length}
+            onClick={() => openPublisher(items)}
             className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-500/20 hover:opacity-95 transition-all flex items-center gap-2 disabled:opacity-50"
           >
             <Calendar className="w-3.5 h-3.5" />
-            <span>Schedule All for Daily Drops (10 PM)</span>
+            <span>Review all in Publisher</span>
           </button>
         </div>
       </div>
 
-      {scheduleSuccess && (
-        <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-xs text-emerald-400 flex items-center justify-between">
-          <span>{scheduleSuccess}</span>
-          <button
-            onClick={onGoToPublisher}
-            className="underline font-bold text-emerald-300 hover:text-white"
-          >
-            View Publishing Queue →
-          </button>
-        </div>
-      )}
-
       {/* Videos Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {items.map((video) => {
-          const isScheduled = scheduledIds.includes(video.video_id);
           const fullVideoUrl = `${API_BASE_URL}${video.video_url}`;
 
           return (
@@ -185,25 +142,11 @@ export function ShortsPreview({ results, onReset, onGoToPublisher }: ShortsPrevi
                   </a>
 
                   <button
-                    onClick={() => handleScheduleVideo(video)}
-                    disabled={isScheduled || isScheduling}
-                    className={`flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                      isScheduled
-                        ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                        : 'bg-gradient-to-r from-amber-500 to-rose-500 text-white shadow-md shadow-rose-500/20 hover:opacity-95'
-                    }`}
+                    onClick={() => openPublisher([video])}
+                    className="flex-1 py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 bg-amber-300 text-black"
                   >
-                    {isScheduled ? (
-                      <>
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Queued for 10 PM</span>
-                      </>
-                    ) : (
-                      <>
-                        <Calendar className="w-3.5 h-3.5" />
-                        <span>Schedule Drop</span>
-                      </>
-                    )}
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Review in Publisher</span>
                   </button>
                 </div>
               </div>

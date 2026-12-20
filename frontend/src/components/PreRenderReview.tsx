@@ -1,10 +1,15 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Check, CheckCircle2, Crown, Download, Loader2, Play, Scissors, Sparkles, Trophy, Zap } from 'lucide-react';
+import PackControls from './PackControls';
+import CompareDesigns from './CompareDesigns';
+import {useStudioDraft} from './useStudioDraft';
+import SceneFinder from "./SceneFinder";
+import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, Check, Download, Film, Loader2, Play, Plus, Scissors, Timer } from 'lucide-react';
 import { API_BASE_URL, JobStatusResponse, ReviewCandidate } from '@/lib/constants';
 import { renderReviewedClips, renderSingleCandidate } from '@/lib/studioApi';
 import VideoTimelineEditorModal, { TimelineEditorTarget } from './VideoTimelineEditorModal';
+import './editor.css';
 
 interface PreRenderReviewProps {
   jobData: JobStatusResponse;
@@ -12,258 +17,258 @@ interface PreRenderReviewProps {
   onCancel: () => void;
 }
 
-export default function PreRenderReview({
-  jobData,
-  onRenderStarted,
-  onCancel,
-}: PreRenderReviewProps) {
-  const [candidates, setCandidates] = useState<ReviewCandidate[]>(
-    jobData.review_candidates || []
-  );
-  const [editorTarget, setEditorTarget] = useState<TimelineEditorTarget | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [renderingSingleIdx, setRenderingSingleIdx] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+function time(s: number) {
+  const seconds = Math.round(s * 10) / 10;
+  return Math.floor(seconds / 60) + ':' + (seconds % 60).toFixed(1).padStart(4, '0');
+}
 
-  const enabledCount = candidates.filter(c => c.enabled).length;
+// A new job must start with its own selection, playback state and draft key.
+export default function PreRenderReview(props: PreRenderReviewProps) {
+  return <Moments key={props.jobData.job_id} {...props} />;
+}
 
-  const toggleCandidate = (idx: number) => {
-    setCandidates(prev =>
-      prev.map((c, i) => (i === idx ? { ...c, enabled: !c.enabled } : c))
-    );
-  };
+function Moments({jobData, onRenderStarted, onCancel}: PreRenderReviewProps) {
+  const storageKey = 'clipstudio:review:v1:' + jobData.job_id;
+  const [choices, setChoices] = useState(jobData.review_candidates || []);
+  const [active, setActive] = useState(0);
+  const [draftReady, setDraftReady] = useState(false);
+  const [editor, setEditor] = useState<TimelineEditorTarget | null>(null);
+  const [busy, setBusy] = useState<'proof' | 'export' | null>(null);
+  const [error, setError] = useState('');
+  const [proof, setProof] = useState(Boolean(jobData.review_candidates?.[0]?.rendered_clip_url));
+  const video = useRef<HTMLVideoElement>(null);
+  const stopAt = useRef<number | null>(null);
+  const [sourceDuration, setSourceDuration] = useState(jobData.source_duration || 0);
+  const [start, setStart] = useState('0');
+  const [end, setEnd] = useState(String(Math.min(30, sourceDuration || 30)));
+  const current = choices[active];
+  const count = choices.filter(c => c.enabled).length;
+  const proofUrl = current?.rendered_clip_url;
+  const src = proof && proofUrl ? proofUrl + '?v=' + current.rendered_updated_at : jobData.source_url;
 
-  const handleRenderSingle = async (idx: number) => {
-    const cand = candidates[idx];
-    if (!cand) return;
-    setRenderingSingleIdx(idx);
-    setError(null);
+  useEffect(() => {
+    let closing = false;
+    queueMicrotask(() => {
+      if (closing) return;
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+        if (saved?.length && Array.isArray(saved) && saved.every(c => Array.isArray(c?.keep_segments))) {
+          setChoices(saved);setProof(Boolean(saved[0]?.rendered_clip_url));
+        }
+      } catch { /* Fall back to the project copy. */ }
+      setDraftReady(true);
+    });
+    return () => { closing = true; };
+  }, [storageKey]);
+
+  const draft=useStudioDraft(storageKey,draftReady?{choices}:null,value=>{
+    if(!Array.isArray(value.choices)||!value.choices.every(c=>Array.isArray(c.keep_segments)))return false;
+    const extras=(jobData.review_candidates||[]).filter(c=>!value.choices.some(old=>old.clip_index===c.clip_index));
+    const combined=[...value.choices,...extras];
+    setChoices(combined);
+    setActive(i=>Math.max(0,Math.min(i,combined.length-1)));
+    setProof(Boolean(combined[active]?.rendered_clip_url));
+    return true;
+  });
+
+  function select(i: number) {
+    video.current?.pause();
+    if (video.current && !proof) video.current.currentTime = choices[i].start;
+    stopAt.current = null;
+    setProof(Boolean(choices[i]?.rendered_clip_url));
+    setActive(i);
+    setError('');
+  }
+
+  function audition(padding: number) {
+    if (!video.current || !current) return;
+    video.current.currentTime = Math.max(0, current.start - padding);
+    stopAt.current = current.end + padding;
+    video.current.play().catch(() => setError('Playback failed. Check the source video format.'));
+  }
+
+  function edit() {
+    video.current?.pause();
+    setEditor({
+      kind: 'candidate', jobId: jobData.job_id, clipIndex: current.clip_index, candidate: current,
+      onSaveCandidate: next => {
+        setProof(Boolean(next.rendered_clip_url));
+        setChoices(prev => prev.map((c, i) => i === active ? next : c));
+      }
+    });
+  }
+
+  async function render(mode: 'proof' | 'export') {
+    setBusy(mode);
+    setError('');
+    video.current?.pause();
+    stopAt.current = null;
     try {
-      const rendered = await renderSingleCandidate(jobData.job_id, cand.clip_index, cand);
-      setCandidates(prev =>
-        prev.map((item, i) =>
-          i === idx
-            ? {
-                ...item,
-                duration: rendered.duration,
-                rendered_clip_url: rendered.download_url,
-                rendered_updated_at: rendered.updated_at || Date.now(),
-              }
-            : item
-        )
-      );
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to render single clip');
-    } finally {
-      setRenderingSingleIdx(null);
-    }
-  };
+      if (mode === 'export') {
+        await renderReviewedClips(jobData.job_id, choices);
+        void draft.clear();
+        try { localStorage.removeItem(storageKey); } catch { /* Storage may be disabled. */ }
+        onRenderStarted();
+      } else {
+        const clip = await renderSingleCandidate(jobData.job_id, current.clip_index, current);
+        const updated = clip.updated_at || Date.now();
+        setChoices(prev => prev.map((c, i) => i === active ?
+          {...c, ...clip, clip_index:c.clip_index, rendered_clip_url: clip.download_url, rendered_updated_at: updated} : c));
+        setProof(true);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Render failed.');
+    } finally { setBusy(null); }
+  }
 
-  const handleStartRender = async () => {
-    if (enabledCount === 0) {
-      setError('Select at least one clip to render.');
+  function addRange(from=Number(start),to=Number(end)) {
+    if (choices.length>=80){setError('A project accepts up to 80 clips.');return;}
+    if ( !Number.isFinite(to - from) || from < 0 || to - from < 0.5 ||
+        (sourceDuration && to > sourceDuration + 0.01)) {
+      setError('Choose at least half a second within the source video.');
       return;
     }
-    setSubmitting(true);
-    setError(null);
-    try {
-      await renderReviewedClips(jobData.job_id, candidates);
-      onRenderStarted();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to start render');
-    } finally {
-      setSubmitting(false);
-    }
-  };
+    const index = Math.max(0, ...choices.map(c => c.clip_index)) + 1;
+    const defaults = choices[0];
+    const next: ReviewCandidate = {
+      clip_index: index, title: 'Custom clip ' + index, score: null, reason: 'Custom selection',
+      start: from, end: to, hook_text: '', enabled: true, duration: to - from,
+      keep_segments: [[from, to]], subtitle_style: defaults?.subtitle_style,
+      custom_subtitle_style: defaults?.custom_subtitle_style, reframe_mode: defaults?.reframe_mode,
+      color_filter: defaults?.color_filter
+    };
+    video.current?.pause();
+    if (video.current && !proof) video.current.currentTime = from;
+    setError('');
+    setProof(false);
+    stopAt.current = null;
+    setActive(choices.length);
+    setChoices(prev => [...prev, next]);
+  }
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
-      <VideoTimelineEditorModal
-        isOpen={Boolean(editorTarget)}
-        onClose={() => setEditorTarget(null)}
-        target={editorTarget}
-      />
-
-      {/* Header */}
-      <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-6 flex flex-col md:flex-row items-center justify-between gap-4 shadow-2xl">
-        <div className="space-y-1 text-center md:text-left">
-          <div className="flex items-center justify-center md:justify-start gap-2">
-            <span className="text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 px-3 py-1 rounded-full flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" /> Pre-Render Timeline Review
-            </span>
-            <span className="text-xs text-zinc-500 font-mono">Job #{jobData.job_id}</span>
-          </div>
-          <h2 className="text-2xl font-black text-white">
-            Customize Clips Before Rendering ({enabledCount}/{candidates.length} selected)
-          </h2>
-          <p className="text-xs text-zinc-400">
-            Edit any clip on the timeline and render just that single clip immediately, or batch render all selected clips.
-          </p>
+    <section className="cs-moments">
+      <VideoTimelineEditorModal isOpen={!!editor} onClose={() => setEditor(null)} target={editor} />
+      <div className="cs-row cs-spread">
+        <div>
+          <p className="cs-kicker">{choices.length} moment{choices.length===1?'':'s'} · {count} selected</p>
+          <h2>Choose your clips.</h2>
         </div>
-
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={submitting || renderingSingleIdx !== null}
-            className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-300 transition-colors"
-          >
-            Cancel Job
-          </button>
-          <button
-            type="button"
-            onClick={handleStartRender}
-            disabled={submitting || renderingSingleIdx !== null || enabledCount === 0}
-            className="px-6 py-3 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white text-sm font-bold shadow-lg shadow-purple-500/20 flex items-center gap-2 disabled:opacity-50"
-          >
-            {submitting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" /> Starting Render...
-              </>
-            ) : (
-              <>
-                <Play className="w-4 h-4" /> Render {enabledCount} Selected Clip{enabledCount !== 1 ? 's' : ''}
-              </>
-            )}
+        <div className="cs-row">
+          <button className="cs-btn" disabled={!!busy} onClick={onCancel}>Cancel job</button>
+          <button className="cs-btn prime" disabled={!!busy || !count || !draftReady} onClick={() => render('export')}>
+            {busy === 'export' && <Loader2 className="animate-spin" size={16}/>}
+            Export {count} clip{count === 1 ? '' : 's'} <ArrowRight size={16}/>
           </button>
         </div>
       </div>
-
-      {error && (
-        <div className="bg-red-950/50 border border-red-800 text-red-200 px-4 py-3 rounded-2xl text-xs">
-          {error}
-        </div>
-      )}
-
-      {/* Candidate List */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {candidates.map((cand, idx) => {
-          const isSingleRendering = renderingSingleIdx === idx;
-          const isRendered = Boolean(cand.rendered_clip_url);
-          const clipUrl = cand.rendered_clip_url
-            ? `${API_BASE_URL}${cand.rendered_clip_url}?v=${cand.rendered_updated_at || 1}`
-            : null;
-
-          return (
-            <div
-              key={cand.clip_index || idx}
-              className={`rounded-2xl border p-5 transition-all space-y-3 ${
-                cand.enabled
-                  ? 'bg-zinc-900 border-zinc-700 shadow-xl'
-                  : 'bg-zinc-950/60 border-zinc-800/60 opacity-55'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => toggleCandidate(idx)}
-                    className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-colors ${
-                      cand.enabled
-                        ? 'bg-purple-600 border-purple-400 text-white'
-                        : 'border-zinc-600 text-transparent hover:border-zinc-400'
-                    }`}
-                    title={cand.enabled ? 'Skip this clip' : 'Include this clip'}
-                  >
-                    <Check className="w-3.5 h-3.5" />
+      {jobData.notice && <p className="cs-note">{jobData.notice}</p>}
+      {error && <p role="alert" className="cs-error">{error}</p>}
+      <div className="cs-review-grid">
+        <div className="cs-shotlist">
+          {choices.length ? choices.map((clip, i) => (
+            <article key={clip.clip_index} data-active={active === i}>
+              <button className="cs-check" aria-label={'Include ' + clip.title} aria-pressed={clip.enabled}
+                disabled={!!busy} onClick={() => setChoices(prev => prev.map((c, j) => j === i ? {...c, enabled: !c.enabled} : c))}>
+                {clip.enabled && <Check size={15} strokeWidth={3}/>}
+              </button>
+              <button className="cs-shot" aria-pressed={active === i} disabled={!!busy} onClick={() => select(i)}>
+                <span className="cs-note">{time(clip.start)} – {time(clip.end)} · {clip.duration.toFixed(1)} s</span>
+                <strong>{clip.title || 'Untitled clip'}</strong>
+                {clip.hook_text && clip.hook_text!==clip.title && <span className="cs-hook">{clip.hook_text}</span>}
+                {clip.score != null && <span className="cs-score">Hook score {clip.score}</span>}
+              </button>
+            </article>
+          )) : <div className="cs-box">
+            <Film size={28}/><h3>Pick a range from the source</h3>
+            <p className="cs-note">Mark the start and end while watching, then add a clip to open the editor.</p>
+          </div>}
+          <div className="cs-box">
+            <div className="cs-row cs-spread"><strong>Custom clip</strong><span className="cs-note">Source · {time(sourceDuration)}</span></div>
+            <div className="cs-range">
+              {(['Start', 'End'] as const).map((label, i) => (
+                <label key={label}>{label} (s)
+                  <input type="number" step="0.01" min={0} max={sourceDuration || undefined} value={i ? end : start}
+                    onChange={e => (i ? setEnd : setStart)(e.target.value)}/>
+                  <button type="button" disabled={proof || !src} onClick={() => (i ? setEnd : setStart)((video.current?.currentTime || 0).toFixed(2))}>
+                    <Timer size={13}/> Set from player
                   </button>
-                  <span className="text-xs font-bold text-zinc-400">Clip #{cand.clip_index}</span>
-                  {cand.is_master_reel && (
-                    <span className="text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-full flex items-center gap-1">
-                      <Crown className="w-3 h-3" /> Master Reel
-                    </span>
-                  )}
-                  <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1">
-                    <Trophy className="w-3 h-3" /> {cand.score}/10
-                  </span>
-                  {isRendered && (
-                    <span className="text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3" /> Rendered
-                    </span>
-                  )}
-                </div>
-
-                <span className="text-xs font-mono text-purple-300 bg-purple-950/50 border border-purple-800/40 px-2.5 py-1 rounded-lg">
-                  {cand.duration}s ({cand.keep_segments?.length || 1} seg)
-                </span>
-              </div>
-
-              <div>
-                <h3 className="text-sm font-bold text-white leading-snug">{cand.title}</h3>
-                <p className="text-[11px] text-zinc-400 mt-1 line-clamp-2">{cand.reason}</p>
-              </div>
-
-              {clipUrl && (
-                <div className="flex items-center justify-between gap-2 bg-emerald-950/30 border border-emerald-800/40 rounded-xl px-3 py-2 text-xs">
-                  <span className="text-emerald-300 font-semibold">Ready to preview &amp; download</span>
-                  <div className="flex items-center gap-2">
-                    <a
-                      href={clipUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-emerald-200 hover:text-white underline font-semibold flex items-center gap-1"
-                    >
-                      <Play className="w-3 h-3" /> Watch
-                    </a>
-                    <a
-                      href={clipUrl}
-                      download={`clip_${cand.clip_index}.mp4`}
-                      className="text-emerald-200 hover:text-white underline font-semibold flex items-center gap-1"
-                    >
-                      <Download className="w-3 h-3" /> MP4
-                    </a>
-                  </div>
-                </div>
-              )}
-
-              <div className="pt-2 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-mono text-zinc-500">
-                  {cand.start.toFixed(1)}s → {cand.end.toFixed(1)}s
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setEditorTarget({
-                        kind: 'candidate',
-                        jobId: jobData.job_id,
-                        clipIndex: cand.clip_index,
-                        candidate: cand,
-                        onSaveCandidate: updated => {
-                          setCandidates(prev =>
-                            prev.map((item, i) => (i === idx ? updated : item))
-                          );
-                        },
-                      })
-                    }
-                    className="flex items-center gap-1.5 text-xs font-bold bg-zinc-800 hover:bg-zinc-700 text-zinc-200 px-3 py-2 rounded-xl transition-colors"
-                  >
-                    <Scissors className="w-3.5 h-3.5 text-amber-300" /> Edit in Timeline
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleRenderSingle(idx)}
-                    disabled={isSingleRendering || renderingSingleIdx !== null || submitting}
-                    className="flex items-center gap-1.5 text-xs font-bold bg-purple-600 hover:bg-purple-500 text-white px-3 py-2 rounded-xl transition-colors disabled:opacity-50"
-                    title="Immediately render ONLY this clip"
-                  >
-                    {isSingleRendering ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" /> Rendering...
-                      </>
-                    ) : (
-                      <>
-                        <Zap className="w-3.5 h-3.5" /> {isRendered ? 'Re-render Clip' : 'Render Clip'}
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
+                </label>
+              ))}
             </div>
-          );
-        })}
+            <button className="cs-btn" disabled={!!busy || !jobData.source_url || !draftReady} onClick={()=>addRange()}><Plus size={15}/> Add clip</button>
+          </div>
+          <SceneFinder jobId={jobData.job_id} disabled={!!busy||!draftReady}
+            add={scene=>addRange(scene.start,scene.end)} seek={(a,b)=>{
+              setProof(false); setStart(String(a));setEnd(String(b));
+              if(!proof&&video.current){video.current.currentTime=a;stopAt.current=b;void video.current.play().catch(()=>{});}
+            }}/>
+          <p className="cs-note" role="status">{draft.status||'Changes save automatically'}</p>{draft.controls}
+        </div>
+        <section className="cs-screen cs-box">
+          <div className="cs-row cs-spread">
+            <span className="cs-kicker">{proof ? 'Rendered preview' : 'Source video'}</span>
+            {proofUrl && <button className="cs-btn" disabled={!!busy} onClick={() => { stopAt.current = null; setProof(!proof); }}>
+              {proof ? 'Show source' : 'Watch preview'}</button>}
+          </div>
+          {src && <video key={src} ref={video} src={API_BASE_URL + src} controls playsInline preload="metadata"
+            onLoadedMetadata={e => {
+              if (!proof) {
+                if (Number.isFinite(e.currentTarget.duration)) setSourceDuration(e.currentTarget.duration);
+                e.currentTarget.currentTime = current?.start || 0;
+              }
+            }}
+            onTimeUpdate={e => {
+              if (stopAt.current !== null && e.currentTarget.currentTime >= stopAt.current) {
+                e.currentTarget.pause();
+                stopAt.current = null;
+              }
+            }} />}
+          {current && <>
+            <div className="cs-row">
+              {!proof && current.edit_plan?.design && !proofUrl&&
+                <button className="cs-btn prime" disabled={!!busy} onClick={()=>void render('proof')}>
+                  {busy==='proof'?'Rendering…':'Preview my edit'}</button>}
+              {!proof && src && <>
+                <button className="cs-btn" onClick={() => audition(0)}><Play size={15}/> Play range</button>
+                <button className="cs-btn" onClick={() => audition(3)}>±3s context</button>
+              </>}
+              {proof && src && <a className="cs-btn" href={API_BASE_URL + src} download><Download size={15}/> MP4</a>}
+            </div>
+            {jobData.notice&&<p className="cs-note">{jobData.notice}</p>}
+            {current.edit_plan?.design&&current.edit_plan.layers?.titles!==false&&
+              <PackControls review value={current.edit_plan.design} disabled={!!busy||current.edit_plan.locks?.titles}
+                change={value=>{
+                  setChoices(list=>list.map((c,i)=>active===i&&c.edit_plan?{...c,
+                    rendered_clip_url:undefined,rendered_updated_at:undefined,
+                    edit_plan:{...c.edit_plan,design:{...value,edited:true}}}:c));
+                  setProof(false);
+                }}/>}
+            <h3>{current.title}</h3>
+            <p className="cs-note">{current.reason}</p>
+            {current.edit_plan?.evidence&&<div className="cs-note">
+              {current.edit_plan.evidence.opening&&<p>Opening · {current.edit_plan.evidence.opening}</p>}
+              {current.edit_plan.evidence.ending&&<p>Ending · {current.edit_plan.evidence.ending}</p>}
+              {current.edit_plan.evidence.terms?.length?<p>Matched · {current.edit_plan.evidence.terms.join(', ')}</p>:null}
+              {Number(current.edit_plan.evidence.next_end)>current.end&&<button className="cs-btn" onClick={()=>addRange(current.start,Number(current.edit_plan?.evidence?.next_end))}>Add extended answer</button>}
+            </div>}
+            {current.edit_plan?.title_notices?.map((n,i)=><p className="cs-note" key={i}>{n}</p>)}
+            {current.edit_plan?.story?.fallback_reason&&<p className="cs-note">{current.edit_plan.story.fallback_reason}</p>}
+            {!!current.edit_plan?.story?.cuts?.length&&<details><summary>Review removed takes</summary>{current.edit_plan.story.cuts.map(c=><p key={c.start}><button className="cs-btn" disabled={proof} onClick={()=>{if(video.current){stopAt.current=c.end;video.current.currentTime=c.start;void video.current.play().catch(()=>{});}}}>{c.start.toFixed(1)}s</button> {c.text}</p>)}</details>}
+            <div className="cs-row">
+              <button className="cs-btn prime" disabled={!!busy} onClick={edit}><Scissors size={16}/> Edit clip</button>
+              <button className="cs-btn" disabled={!!busy} onClick={() => render('proof')}>
+                {busy === 'proof' ? <><Loader2 className="animate-spin" size={16}/> Rendering…</> :
+                  <><Film size={16}/> Render preview</>}
+              </button>
+            </div>
+            <CompareDesigns key={current.clip_index} clip={current} jobId={jobData.job_id} disabled={!!busy} apply={next=>{
+              setChoices(prev=>prev.map((choice,i)=>i===active?next:choice));setProof(false);
+            }}/>
+            <p className="cs-note">Render a preview to check the final cuts, framing, captions and audio.</p>
+          </>}
+        </section>
       </div>
-    </div>
+    </section>
   );
 }

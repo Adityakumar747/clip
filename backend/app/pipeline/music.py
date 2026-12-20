@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 #   "ffmpeg"   – inline FFmpeg -f lavfi `aevalsrc` or `sine` expression
 
 MUSIC_PRESETS = {
+    "studio_lofi": {"name":"Studio Lo-fi","emoji":"♫","description":"Recorded lo-fi instrumental by omfgdude (CC0).","source_type":"file","path":"assets/music/lofihiphop.ogg"},
     "none": {
         "name": "No Music",
         "emoji": "🔇",
@@ -98,6 +99,9 @@ def generate_music_track(
     Returns:
         Path to generated audio file, or None if preset is "none".
     """
+    if preset_id=="studio_lofi" and not custom_music_path:
+        from app.pipeline.beats import BED
+        custom_music_path = str(BED)
     if custom_music_path and os.path.exists(custom_music_path):
         # Loop and trim custom music to clip duration
         cmd = [
@@ -161,46 +165,71 @@ def generate_music_track(
     return None
 
 
-def mix_music_into_video(
+def mix_audio_layers(
     video_path: str,
-    music_track_path: str,
     output_path: str,
-    music_volume: float = 0.15,
+    music_track_path: Optional[str] = None,
+    music_volume: float = 1.0,
+    effects: Optional[list] = None,
+    speed: float = 1.0,
+    voice_path: Optional[str] = None,
 ) -> str:
-    """
-    Mixes a pre-generated music audio track into a video file.
-    The original speech/video audio is preserved at 100% volume.
-    Music is layered underneath using FFmpeg amix with automatic normalization.
+    """Mix all enabled stems once. The video stream is the duration authority."""
+    from app.pipeline.render import probe_media_info
+    info = probe_media_info(video_path)
+    duration = info.get("video_duration") or info["duration"]
+    if duration <= 0:
+        raise ValueError("Cannot determine the duration for the audio mix.")
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", video_path]
+    tracks = []
+    def add_track(path):
+        if not path or not os.path.isfile(path):
+            raise ValueError("A selected audio asset is missing. Replace it or disable its layer.")
+        tracks.append(path)
+        cmd.extend(["-i", str(path)])
+        return f"[{len(tracks)}:a:0]"
 
-    Args:
-        video_path: Input MP4 with original audio.
-        music_track_path: Pre-generated music track (AAC/MP3).
-        output_path: Output MP4 path.
-        music_volume: Volume of the music relative to speech.
-
-    Returns:
-        Path to output MP4.
-    """
-    cmd = [
-        "ffmpeg", "-y",
-        "-i", video_path,
-        "-i", music_track_path,
-        "-filter_complex",
-        f"[0:a]volume=1.0[speech];[1:a]volume={music_volume}[music];[speech][music]amix=inputs=2:duration=first:dropout_transition=2[aout]",
-        "-map", "0:v",
-        "-map", "[aout]",
-        "-c:v", "copy",
-        "-movflags", "+faststart",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-shortest",
-        output_path,
-    ]
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if result.returncode != 0:
-        logger.error(f"FFmpeg music mix failed: {result.stderr[:300]}")
-        raise RuntimeError(f"Music mixing failed: {result.stderr[:200]}")
+    # apad keeps a short voiceover or mic stream from cutting off the picture.
+    if voice_path or info["has_audio"]:
+        base = (add_track(voice_path) if voice_path else "[0:a:0]") + "aresample=48000,apad"
+    else:
+        base = "anullsrc=r=48000:cl=stereo"
+    fmt = "aformat=sample_fmts=fltp:channel_layouts=stereo"
+    graph = [f"{base},atrim=duration={duration:.6f},asetpts=PTS-STARTPTS,{fmt}[base]"]
+    labels = ["[base]"]
+    if music_track_path:
+        stem = add_track(music_track_path)
+        graph.append(f"{stem}volume={float(music_volume)},aresample=48000,{fmt}[bed]")
+        labels.append("[bed]")
+    if effects:
+        from app.pipeline.sfx_library import ensure_sfx_assets
+        library = ensure_sfx_assets()
+        if len(effects) > 64:
+            raise ValueError("Choose up to 64 sound effects per clip.")
+        for i, ev in enumerate(effects):
+            at = max(0, round(float(ev.get("at", 0)) / speed * 1000))
+            if at >= duration * 1000:
+                raise ValueError("Move the sound effect inside the edited video.")
+            kind = str(ev.get("type") or "whoosh").lower()
+            stem = add_track(library.get(kind))
+            vol = max(0., min(1., float(ev.get("volume", .32))))
+            graph.append(f"{stem}volume={vol},aresample=48000,{fmt},adelay={at}:all=1[s{i}]")
+            labels.append(f"[s{i}]")
+    graph.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:"
+                 "normalize=0,alimiter=limit=0.94:latency=1[out]")
+    cmd += ["-filter_complex", ";".join(graph), "-map", "0:v:0", "-map", "[out]",
+            "-c:v", "copy", "-movflags", "+faststart", "-c:a", "aac", "-b:a", "192k",
+            str(output_path)]
+    result = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    if result.returncode:
+        logger.error("Audio mix failed: %s", result.stderr[-600:])
+        raise RuntimeError("Audio mix failed. Check the music, voice and sound effects.")
     return output_path
+
+
+def mix_music_into_video(video_path: str, music_track_path: str, output_path: str,
+                         music_volume: float = 0.15) -> str:
+    return mix_audio_layers(video_path, output_path, music_track_path, music_volume)
 
 
 def get_preset_path(preset_id: str, duration: float = 30.0) -> Optional[str]:

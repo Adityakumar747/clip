@@ -144,7 +144,22 @@ async def generate_speech_file(
     logger.info(f"TTS synthesis: voice={voice_id}, rate={rate}, pitch={pitch}, chars={len(text)}")
 
     communicate = edge_tts.Communicate(text=text, voice=voice_id, rate=rate, pitch=pitch)
-    await communicate.save(output_path)
+    try:
+        await communicate.save(output_path)
+    except Exception:
+        import tempfile
+        import subprocess
+        from app.voice import narrate
+        logger.warning("Online voice unavailable, using the local Piper voice.")
+        with tempfile.TemporaryDirectory() as folder:
+            wav = os.path.join(folder, "local.wav")
+            await asyncio.to_thread(narrate, text, "hi" if voice_id.startswith("hi-") else "en", wav)
+            try:
+                tempo = min(2, max(.5, 1 + float(rate.strip("%")) / 100))
+            except ValueError:
+                tempo = 1
+            await asyncio.to_thread(subprocess.run, ["ffmpeg", "-y", "-v", "error", "-i", wav,
+                "-af", f"atempo={tempo}", "-b:a", "160k", output_path], check=True)
     return output_path
 
 

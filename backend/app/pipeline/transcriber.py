@@ -9,6 +9,7 @@ import subprocess
 import logging
 from typing import Optional, List, Dict, Any, Callable
 from app.config import settings
+from app.privacy import is_local
 
 logger = logging.getLogger(__name__)
 
@@ -20,10 +21,16 @@ _NON_LATIN_INDIC_RE = re.compile(r"[\u0900-\u097F\u0600-\u06FF]")
 def get_whisper_model():
     global _model
     if _model is None:
-        model_size = os.getenv("LOCAL_WHISPER_MODEL", "base")
+        model_size = os.getenv("LOCAL_WHISPER_MODEL", "small")
         logger.info(f"Loading local Faster-Whisper model: {model_size} (CPU int8)...")
         from faster_whisper import WhisperModel
-        _model = WhisperModel(model_size, device="cpu", compute_type="int8")
+        try:
+            _model = WhisperModel(model_size, device="cpu", compute_type="int8", local_files_only=is_local())
+        except (OSError, RuntimeError, ValueError) as exc:
+            if is_local():
+                raise RuntimeError("Offline transcription needs a local Whisper model. "
+                                   "Set LOCAL_WHISPER_MODEL to an installed model folder.") from exc
+            raise
         logger.info("Local Whisper model loaded.")
     return _model
 
@@ -174,6 +181,8 @@ def _call_hinglish_llm_batch(prompt: str) -> Optional[List[Dict[str, Any]]]:
     """
     Calls Groq LLMs first, then falls back to Gemini if Groq fails or rate-limits.
     """
+    if is_local():
+        return None
     if settings.GROQ_API_KEY:
         from groq import Groq
         client = Groq(api_key=settings.GROQ_API_KEY)
@@ -242,6 +251,158 @@ Input:
 {json.dumps(payload, ensure_ascii=False)}"""
 
 
+_HINDI_WORDS = {
+    "लाइट":"light", "रिकॉर्ड":"record", "रिकॉर्डिंग":"recording",
+    "साइड":"side", "लेफ्ट":"left", "राइट":"right", "मूव":"move", "शूट":"shoot",
+    "क्लिप":"clip", "स्टोरी":"story", "सेकंड":"second", "मिनट":"minute", "प्रोजेक्ट":"project",
+    "हम":"hum", "एक":"ek", "नया":"naya", "बना":"bana", "रहे":"rahe", "रही":"rahi",
+    "अपनी":"apni", "सबसे":"sabse", "पहले":"pehle", "उसके":"uske", "बाद":"baad", "लिखेंगे":"likhenge",
+    "करेंगे":"karenge", "है":"hai", "काम":"kaam", "शुरू":"shuru", "अब":"ab",
+    "मैं": "main", "मैंने": "maine", "हैं": "hain", "क्या": "kya", "कैसे": "kaise",
+    "क्योंकि": "kyunki", "यह": "yeh", "वह": "woh", "और": "aur", "हूँ": "hoon",
+    "नहीं": "nahin", "पहला": "pehla", "पहली": "pehli", "अपना": "apna", "मेरा": "mera",
+    "आपको": "aapko", "बात": "baat", "हिंदी": "Hindi", "अच्छा": "achha", "आज": "aaj",
+    "मेरी":"meri", "मेरे":"mere", "वीडियो":"video", "अच्छी":"achchi", "थी":"thi", "थीं":"thin",
+    "क्लाइंट":"client", "क्लाइंट्स":"clients", "ग्राहक":"grahak", "होने":"hone", "होगा":"hoga",
+    "कहा":"kaha", "भुगतान":"bhugtan", "क्यों":"kyun", "आप":"aap", "नही":"nahi",
+    "ज़रूरी":"zaroori", "जरूरी":"zaroori", "की":"ki", "स्क्रीन":"screen", "कैमरा":"camera",
+    "कैमरे":"camera", "कहानी":"kahani", "कोई":"koi", "करना":"karna", "एडिट":"edit",
+    "रुपये":"rupaye", "हज़ार":"hazaar", "लाख":"lakh", "करोड़":"crore", "चाहिए":"chahiye",
+    "खरीदना":"kharidna", "खरीदो":"kharido", "फोन":"phone", "फ़ोन":"phone", "पोस्ट":"post",
+}
+_CONSONANTS = dict(zip("कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह",
+                       "k kh g gh ng ch chh j jh ny t th d dh n t th d dh n p ph b bh m y r l v sh sh s h".split()))
+_SIGNS = dict(zip("अआइईउऊऋएऐओऔािीुूृेैोौंँः", "a aa i ee u oo ri e ai o au aa i ee u oo ri e ai o au n n h".split()))
+_SIGNS.update(dict(zip("०१२३४५६७८९", "0123456789")))
+
+
+def _romanize(text):
+    """Offline fallback preserving Latin names and English phrases."""
+    def word(match):
+        token = match.group()
+        if token in _HINDI_WORDS:
+            return _HINDI_WORDS[token]
+        result = []
+        for i, char in enumerate(token):
+            if char in _CONSONANTS:
+                result.append(_CONSONANTS[char])
+                if i+1 < len(token) and token[i+1] in _CONSONANTS:
+                    result.append("a")
+            elif char in _SIGNS:
+                result.append(_SIGNS[char])
+            elif char not in "़्":
+                result.append(char)
+        return "".join(result)
+    return re.sub(r"[\u0900-\u097f]+", word, text.replace("।", "."))
+
+
+def _romanize_segments(segments):
+    return [dict(seg, text=_romanize(seg.get("text", "")),
+                 words=[dict(w, word=_romanize(w["word"])) for w in (seg.get("words") or [])])
+            for seg in segments]
+
+
+def apply_glossary(transcript, glossary):
+    """Apply an explicit show dictionary in one pass, without retiming unrelated words."""
+    aliases = {}
+    for raw, replacement in (glossary or {}).items():
+        if not isinstance(raw, str) or not isinstance(replacement, str):
+            continue
+        key, value = raw.strip().casefold(), " ".join(replacement.split())
+        if not key or not value or len(key)>80 or len(value)>80 or any(c in value for c in "{}\\"):
+            continue
+        if len(aliases)>=250:
+            break
+        aliases[key] = value
+        if transcript.get("language")=="hinglish":
+            aliases.setdefault(_romanize(key).casefold(), value)
+    if not aliases:
+        return transcript
+    # Python's \b treats Indic vowel signs as delimiters. Include them explicitly.
+    pattern = re.compile(r"(?<![\w\u0900-\u0963])(?:" +
+                         "|".join(map(re.escape,sorted(aliases,key=len,reverse=True))) +
+                         r")(?![\w\u0900-\u0963])", re.I)
+    def replace(text):
+        return pattern.sub(lambda m: aliases.get(m[0].casefold(), m[0]),text)
+    edited = []
+    for segment in transcript.get("segments", []):
+        text = replace(segment.get("text", ""))
+        words = segment.get("words") or []
+        if words:
+            changed = [dict(w,word=replace(w["word"])) for w in words]
+            # A phrase correction or token split requires fresh timing for this segment.
+            if (len(text.split())!=len(words) or
+                    (text!=segment.get("text") and all(w["word"]==v["word"] for w,v in zip(changed,words)))):
+                changed = _align_words_to_text(text, words, segment["start"], segment["end"])
+            edited.append(dict(segment, text=text, words=changed))
+        else:
+            edited.append(dict(segment, text=text))
+    out = dict(transcript, segments=edited, text=" ".join(s["text"] for s in edited))
+    if "words" in transcript:
+        out["words"] = [w for seg in edited for w in seg.get("words") or []]
+    return out
+
+
+def _same_facts(before, after):
+    # Reject model rewrites that change numbers, monetary units or negation.
+    def facts(text):
+        text = _romanize(text).casefold().replace(",", "")
+        return (re.findall(r"\d+(?:\.\d+)?|[%$₹]", text),
+                len(re.findall(r"\b(?:na|nahi+n?|nhi|mat|never|no|not|bina|cannot|without)\b|n['’]t\b",text)))
+    return facts(before)==facts(after)
+
+
+def local_language(language):
+    return None if language in ("auto","hinglish","") else language
+
+
+def local_segments(model,path,mode,hint="",cancel_check=None):
+    """Keep mixed speech bilingual. Retry a script mismatch once without a language prompt."""
+    code=local_language(mode)
+    options=dict(word_timestamps=True,condition_on_previous_text=False,
+                 vad_filter=True,vad_parameters={"min_silence_duration_ms":500,"threshold":.25})
+    stream,info=model.transcribe(path,language=code,multilingual=code is None,
+        beam_size=5,best_of=2,initial_prompt=_speech_prompt(mode,hint) or None,**options)
+    if mode not in ("hi","hinglish"):
+        return stream,info
+
+    def read(seq):
+        lines=[]
+        for line in seq:
+            if cancel_check and cancel_check():
+                raise RuntimeError("Transcription aborted: Job was cancelled by user.")
+            lines.append(line)
+        return lines
+
+    def wrong(lines):
+        text=" ".join(line.text for line in lines)
+        foreign=len(re.findall(r"[\u0980-\u0dff\u0e00-\u0eff\u3040-\u30ff\u4e00-\u9fff]",text))
+        return foreign>max(2,len(text)//10)
+
+    if mode=="hinglish" and getattr(info,"language",None) not in ("hi","en"):
+        lines=[]
+    else:
+        lines=read(stream)
+    if lines and not wrong(lines):
+        return lines,info
+    retry,info=model.transcribe(path,language="hi",multilingual=False,beam_size=3,
+                                initial_prompt=hint.strip() or None,temperature=0,**options)
+    lines=read(retry)
+    if wrong(lines):
+        raise ValueError("Speech did not match Hindi or English. Check the audio, language or local model.")
+    return lines,info
+
+
+def _speech_prompt(language, hint):
+    # No language bias on auto-detect. Preserve the spoken script by default.
+    prompt = {
+        "hinglish": "Natural Hindi and English. Write Roman Hinglish and retain English terms.",
+        "hi": "हिंदी भाषा। देवनागरी लिपि में लिखें।",
+        "en": "English speech, including names and punctuation.",
+    }.get(language, "")
+    return " ".join(part for part in [prompt, (hint or "").strip()] if part)
+
+
 def convert_segments_to_hinglish(
     segments: List[Dict[str, Any]],
     context_hint: str = "",
@@ -252,8 +413,10 @@ def convert_segments_to_hinglish(
     100% Romanized Hinglish subtitles while keeping English terms intact and preserving
     exact per-segment timing alignment.
     """
-    if not segments or (not settings.GROQ_API_KEY and not settings.GEMINI_API_KEY):
+    if not segments:
         return segments
+    if is_local() or (not settings.GROQ_API_KEY and not settings.GEMINI_API_KEY):
+        return _romanize_segments(segments)
 
     has_non_latin = any(_NON_LATIN_INDIC_RE.search(s.get("text", "")) for s in segments)
     if not force and not has_non_latin:
@@ -277,7 +440,8 @@ def convert_segments_to_hinglish(
         all_clean = True
         for idx, seg in enumerate(slice_segs):
             new_text = by_idx.get(idx)
-            if new_text and not _NON_LATIN_INDIC_RE.search(new_text):
+            if (new_text and not _NON_LATIN_INDIC_RE.search(new_text)
+                    and _same_facts(seg.get("text",""), new_text)):
                 seg["text"] = new_text
                 seg["words"] = _align_words_to_text(
                     new_text,
@@ -300,7 +464,7 @@ def convert_segments_to_hinglish(
                 if any(_NON_LATIN_INDIC_RE.search(s.get("text", "")) for s in sub_batch) or force:
                     _process_slice(sub_batch, prev_ctx)
 
-    return updated
+    return _romanize_segments(updated)
 
 
 def _transcribe_with_groq(
@@ -323,15 +487,7 @@ def _transcribe_with_groq(
         groq_lang = "hi"
     # For "auto" or "hinglish", leave groq_lang=None so mixed Hindi+English code-switching works naturally!
 
-    base_prompt = (
-        "Natural Hinglish (Hindi and English) spoken video. Write Hindi words in clean Roman Hinglish "
-        "(jaise main, aapko, kyunki, lekin, samajh, matlab, kya, hai) and keep English words in proper English."
-        if lang_norm in ("auto", "hinglish", "hi")
-        else "Clear spoken English video with accurate punctuation and technical terms."
-    )
-    if caption_prompt and caption_prompt.strip():
-        base_prompt = f"{base_prompt} Important terms/names: {caption_prompt.strip()}"
-
+    base_prompt = _speech_prompt(lang_norm, caption_prompt)
     chunks = _extract_compact_mp3_chunks(video_path)
     all_segments: List[Dict[str, Any]] = []
     full_text_list: List[str] = []
@@ -408,12 +564,7 @@ def _transcribe_with_groq(
                 })
                 full_text_list.append(seg_text)
 
-        # If Hinglish requested, or Hindi/Urdu detected (at video level or in any segment during auto), convert to clean Romanized Hinglish!
-        has_indic_script = any(_NON_LATIN_INDIC_RE.search(s.get("text", "")) for s in all_segments)
-        if lang_norm == "hinglish" or (
-            lang_norm == "auto" and (str(detected_lang).lower() in ("hi", "hindi", "ur", "urdu") or has_indic_script)
-        ):
-            logger.info("Converting/polishing transcript into 100% Romanized Hinglish captions...")
+        if lang_norm == "hinglish":
             all_segments = convert_segments_to_hinglish(
                 all_segments,
                 context_hint=caption_prompt,
@@ -459,7 +610,7 @@ def transcribe_audio(
     if cancel_check and cancel_check():
         raise RuntimeError("Transcription aborted: Job was cancelled by user.")
 
-    if settings.GROQ_API_KEY:
+    if not is_local() and settings.GROQ_API_KEY:
         try:
             logger.info(f"Transcribing with Groq whisper-large-v3-turbo (language={language})...")
             return _transcribe_with_groq(
@@ -473,25 +624,8 @@ def transcribe_audio(
 
     model = get_whisper_model()
     lang_norm = (language or "auto").lower().strip()
-    lang_param = None if lang_norm in ("auto", "hinglish", "") else lang_norm
-
-    local_prompt = caption_prompt.strip()
-    if lang_norm in ("auto", "hinglish") and not local_prompt:
-        local_prompt = "Natural Hinglish (Hindi + English) spoken video in clean Roman script."
-    elif lang_norm in ("auto", "hinglish"):
-        local_prompt = f"Natural Hinglish (Hindi + English). {local_prompt}"
-
-    logger.info(f"Starting local Faster-Whisper transcription for {audio_path}")
-    segments_raw, info = model.transcribe(
-        audio_path,
-        word_timestamps=True,
-        language=lang_param,
-        beam_size=5,
-        best_of=2,
-        initial_prompt=local_prompt or None,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 500},
-    )
+    logger.info("Starting local Faster-Whisper transcription")
+    segments_raw,info=local_segments(model,audio_path,lang_norm,caption_prompt,cancel_check)
 
     segments = []
     full_text_list = []
@@ -516,16 +650,12 @@ def transcribe_audio(
         segments.append(seg_dict)
         full_text_list.append(seg.text.strip())
 
-    has_indic_local = any(_NON_LATIN_INDIC_RE.search(s.get("text", "")) for s in segments)
-    if (settings.GROQ_API_KEY or settings.GEMINI_API_KEY) and (
-        lang_norm == "hinglish"
-        or (lang_norm == "auto" and (str(info.language).lower() in ("hi", "hindi", "ur", "urdu") or has_indic_local))
-    ):
-        segments = convert_segments_to_hinglish(segments, context_hint=caption_prompt, force=(lang_norm == "hinglish"))
+    if lang_norm == "hinglish":
+        segments = convert_segments_to_hinglish(segments, context_hint=caption_prompt, force=True)
         full_text_list = [s["text"] for s in segments]
 
     return {
-        "language": info.language,
+        "language": "hinglish" if lang_norm == "hinglish" else info.language,
         "duration": info.duration,
         "text": " ".join(full_text_list),
         "segments": segments,

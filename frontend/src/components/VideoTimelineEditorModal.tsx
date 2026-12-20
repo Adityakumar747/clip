@@ -23,6 +23,7 @@ import {
   Trash2,
   Type,
   Undo2,
+  Redo2,
   Upload,
   Volume2,
   VolumeX,
@@ -42,6 +43,11 @@ import {
   ReviewCandidate,
   SUBTITLE_STYLES,
 } from '@/lib/constants';
+import { useStudioDraft } from './useStudioDraft';
+import { CropPins, ratios, type Ratio } from './OutputOptions';
+import SceneFraming from './SceneFraming';
+import { emptyPlan, Framing, rebasePlan } from './editorTimeline';
+import './editor.css';
 import Remotion7TrackPanel from './Remotion/Remotion7TrackPanel';
 import {
   editAndReRenderVideo,
@@ -78,6 +84,10 @@ interface VideoTimelineEditorModalProps {
 }
 
 interface EditorSnapshot {
+  editPlan: EditPlan | null;
+  titleSpeed: number;
+  ratio: Ratio;
+  split: {left:number;right:number};
   keepSegments: [number, number][];
   captions: EditableCaption[];
   hookText: string;
@@ -91,7 +101,7 @@ interface EditorSnapshot {
   customMusicPath: string | null;
   uploadedMusicName: string | null;
   speed: PlaybackSpeed;
-  reframeMode: 'auto' | 'center' | 'manual';
+  reframeMode: Framing;
   cropOffsetX: number;
   endCardThumbnail: string | null;
   endCardThumbUrl: string | null;
@@ -198,14 +208,45 @@ const DEFAULT_CUSTOM_STYLE: CustomSubtitleStyleConfig = {
 
 // ── Main Component ──────────────────────────────────────────────────────────
 
-export default function VideoTimelineEditorModal({
+export default function VideoTimelineEditorModal(props: VideoTimelineEditorModalProps) {
+  const {target} = props;
+  if (!props.isOpen || !target) return null;
+  const key = target.kind === 'video' ? 'video:' + target.videoId :
+    target.kind + ':' + target.jobId + ':' + target.clipIndex;
+  return <EditorSession key={key} {...props} draftKey={'clipstudio:editor:v2:' + key} />;
+}
+
+function EditorSession({
+  draftKey,
   isOpen,
   onClose,
-  target,
+  target: initialTarget,
   onSaved,
-}: VideoTimelineEditorModalProps) {
+}: VideoTimelineEditorModalProps & {draftKey: string}) {
+  // A polling update to the parent must never reload an active edit.
+  const [target] = useState(initialTarget);
+  const [titleSpeed,setTitleSpeed]=useState(1);
+  const [ratio,setRatio]=useState<Ratio>('9:16');
+  const [split,setSplit]=useState({left:.25,right:.75});
+  const [ready, setReady] = useState(false);
+  const [search, setSearch] = useState('');
+  const [replace, setReplace] = useState('');
+  const [uploadingRoll, setUploadingRoll] = useState(false);
+
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [redoStack, setRedoStack] = useState<EditorSnapshot[]>([]);
+  useEffect(() => {
+    const el = dialog.current;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    el?.showModal();
+    return () => {
+      el?.close();
+      document.body.style.overflow = overflow;
+    };
+  }, []);
   // Loading & saving
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [reverting, setReverting] = useState(false);
@@ -232,7 +273,7 @@ export default function VideoTimelineEditorModal({
   const [uploadedMusicName, setUploadedMusicName] = useState<string | null>(null);
   const [uploadingMusic, setUploadingMusic] = useState<boolean>(false);
   const [speed, setSpeed] = useState<PlaybackSpeed>(1);
-  const [reframeMode, setReframeMode] = useState<'auto' | 'center' | 'manual'>('auto');
+  const [reframeMode, setReframeMode] = useState<Framing>('auto');
   const [cropOffsetX, setCropOffsetX] = useState<number>(0.5);
   const [endCardThumbnail, setEndCardThumbnail] = useState<string | null>(null);
   const [endCardThumbUrl, setEndCardThumbUrl] = useState<string | null>(null);
@@ -269,8 +310,7 @@ export default function VideoTimelineEditorModal({
   >(null);
 
   const takeSnapshot = useCallback((): EditorSnapshot => ({
-    keepSegments: keepSegments.map(s => [...s] as [number, number]),
-    captions: captions.map(c => ({ ...c })),
+    editPlan, titleSpeed, ratio, split, keepSegments, captions,
     hookText,
     title,
     subtitleStyle,
@@ -288,7 +328,7 @@ export default function VideoTimelineEditorModal({
     endCardThumbUrl,
     endCardDuration,
   }), [
-    keepSegments, captions, hookText, title, subtitleStyle, customStyle,
+    editPlan, titleSpeed, ratio, split, keepSegments, captions, hookText, title, subtitleStyle, customStyle,
     applyCaptions, colorFilter, musicPreset, musicVolume, customMusicPath,
     uploadedMusicName, speed, reframeMode, cropOffsetX,
     endCardThumbnail, endCardThumbUrl, endCardDuration,
@@ -296,13 +336,20 @@ export default function VideoTimelineEditorModal({
 
   const pushUndo = useCallback(() => {
     const snap = takeSnapshot();
+    setRedoStack([]);
     setUndoStack(prev => [...prev.slice(-24), snap]);
   }, [takeSnapshot]);
 
-  const handleUndo = () => {
-    if (undoStack.length === 0) return;
-    const prev = undoStack[undoStack.length - 1];
-    setUndoStack(s => s.slice(0, -1));
+  const restore = useCallback((prev: EditorSnapshot) => {
+    setEditPlan(prev.editPlan);
+    setTitleSpeed(prev.titleSpeed||prev.speed||1);
+    setRatio(prev.ratio||'9:16');
+    setSplit(prev.split||{left:.25,right:.75});
+    setSelectedSegIdx(0);
+    setMarkIn(null);
+    setMarkOut(null);
+    setSourceTime(prev.keepSegments[0][0]);
+    if (videoRef.current) videoRef.current.currentTime = prev.keepSegments[0][0];
     setKeepSegments(prev.keepSegments);
     setCaptions(prev.captions);
     setHookText(prev.hookText);
@@ -321,7 +368,56 @@ export default function VideoTimelineEditorModal({
     setEndCardThumbnail(prev.endCardThumbnail);
     setEndCardThumbUrl(prev.endCardThumbUrl);
     setEndCardDuration(prev.endCardDuration);
-  };
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (!undoStack.length) return;
+    setRedoStack(s => [...s, takeSnapshot()]);
+    setUndoStack(s => s.slice(0, -1));
+    restore(undoStack[undoStack.length - 1]);
+  }, [restore, takeSnapshot, undoStack]);
+
+  const handleRedo = useCallback(() => {
+    if (!redoStack.length) return;
+    setUndoStack(s => [...s, takeSnapshot()]);
+    setRedoStack(s => s.slice(0, -1));
+    restore(redoStack[redoStack.length - 1]);
+  }, [restore, takeSnapshot, redoStack]);
+
+  const draft=useStudioDraft(draftKey,ready?{source:new URL(sourceUrl,location.origin).pathname,draft:takeSnapshot()}:null,saved=>{
+    const state=saved?.draft;
+    if(saved?.source!==new URL(sourceUrl,location.origin).pathname||!state?.keepSegments?.length||
+       !Array.isArray(state.captions)||!state.keepSegments.every(([s,e])=>s>=0&&s<e&&e<=sourceDuration+.1))return false;
+    setUndoStack([takeSnapshot()]);
+    restore(state);
+    return true;
+  });
+  function clearDraft(){
+    try{localStorage.removeItem(draftKey);}catch{}
+    void draft.clear();
+  }
+
+  const effectivePlan = useMemo(() => {
+    const plan = rebasePlan(editPlan || emptyPlan(keepSegments), keepSegments, titleSpeed, speed);
+    return {
+      ...plan,
+      captions: {...plan.captions, style: subtitleStyle},
+      music: {...plan.music, preset: musicPreset, volume: musicVolume},
+      layers: {...plan.layers, captions: applyCaptions},
+      clean_audio: {...plan.clean_audio, enabled: plan.layers.clean_audio}
+    };
+  }, [editPlan, keepSegments, titleSpeed, speed, subtitleStyle, musicPreset, musicVolume, applyCaptions]);
+
+  function commitPlan(plan:EditPlan){
+    setTitleSpeed(speed);
+    setEditPlan(plan);
+  }
+
+  function selectMusic(preset: string, file?: string) {
+    setMusicPreset(preset);
+    commitPlan({...effectivePlan, music: {...effectivePlan.music, preset, file},
+      layers: {...effectivePlan.layers, music: !!file || preset !== 'none'}});
+  }
 
   // Load presets on mount
   useEffect(() => {
@@ -364,19 +460,25 @@ export default function VideoTimelineEditorModal({
           setSourceDuration(data.source_duration || Math.max(segs[segs.length - 1]?.[1] || 60, 60));
           setKeepSegments(segs);
           setSelectedSegIdx(0);
-          setCaptions((c.custom_captions || data.captions || []).map(cap => ({ ...cap })));
+          setCaptions((c.custom_captions || data.captions || [])
+            .filter(cap => cap.end > (segs[0]?.[0] || 0) - 5 && cap.start < (segs.at(-1)?.[1] || data.source_duration) + 5)
+            .map(cap => ({ ...cap })));
           setHookText(c.hook_text || '');
           setTitle(c.title || '');
           setSubtitleStyle(c.subtitle_style || 'bold_karaoke_yellow');
           setCustomStyle({ ...DEFAULT_CUSTOM_STYLE, ...(c.custom_subtitle_style || {}) });
-          setApplyCaptions(true);
+          setApplyCaptions((c.edit_plan || data.edit_plan)?.layers?.captions ?? true);
           setColorFilter(c.color_filter || 'none');
           setMusicPreset(c.music_preset || 'none');
           setMusicVolume(typeof c.music_volume === 'number' ? c.music_volume : 0.15);
-          setCustomMusicPath(null);
-          setUploadedMusicName(null);
+          const track = 'custom_music_path' in c && c.custom_music_path || null;
+          setCustomMusicPath(track);
+          setUploadedMusicName(track?.split(/[/\\]/).pop() || null);
           setSpeed(((c.speed as PlaybackSpeed) || 1));
-          setReframeMode((c.reframe_mode as 'auto' | 'center' | 'manual') || 'auto');
+          setTitleSpeed(c.speed||1);
+          setRatio(c.aspect_ratio||'9:16');
+          setSplit({left:c.split_left_x??.25,right:c.split_right_x??.75});
+          setReframeMode((c.reframe_mode as Framing) || 'auto');
           setCropOffsetX(typeof c.crop_offset_x === 'number' ? c.crop_offset_x : 0.5);
           const thumbPath = c.end_card_thumbnail || null;
           setEndCardThumbnail(thumbPath);
@@ -388,7 +490,9 @@ export default function VideoTimelineEditorModal({
           setEndCardDuration(typeof c.end_card_duration === 'number' ? c.end_card_duration : 5);
           setWaveform(data.waveform || []);
           setSilences(data.silences || []);
-          setEditPlan(data.edit_plan || null);
+          const loadedPlan = c.edit_plan || data.edit_plan;
+          const isManual = target.kind === 'candidate' && !c.edit_plan && c.reason === 'Custom selection';
+          setEditPlan(isManual ? emptyPlan(segs) : loadedPlan || null);
           setHasOriginalBackup(data.has_original_backup);
           setSourceTime(segs[0]?.[0] || 0);
         } else {
@@ -413,6 +517,7 @@ export default function VideoTimelineEditorModal({
           setCustomMusicPath(null);
           setUploadedMusicName(null);
           setSpeed(((v.speed as PlaybackSpeed) || 1));
+          setTitleSpeed(v.speed||1);
           setReframeMode('center');
           setCropOffsetX(0.5);
           const vThumb = v.end_card_thumbnail || null;
@@ -427,6 +532,7 @@ export default function VideoTimelineEditorModal({
           setHasOriginalBackup(data.has_original_backup);
           setSourceTime(segs[0]?.[0] || 0);
         }
+        if (!cancelled) setReady(true);
       } catch (err: unknown) {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : 'Failed to load timeline editor.');
       } finally {
@@ -610,7 +716,7 @@ export default function VideoTimelineEditorModal({
       id: `custom_${Date.now()}`,
       start: capStart,
       end: Math.max(capStart + 0.4, capEnd),
-      text: 'New Hinglish caption...',
+      text: 'New caption',
       enabled: true,
     };
     setCaptions(prev => [...prev, newCap].sort((a, b) => a.start - b.start));
@@ -740,10 +846,17 @@ export default function VideoTimelineEditorModal({
 
   // Keyboard shortcuts for quick timeline editing
   useEffect(() => {
-    if (!isOpen || loading) return;
+    if (!isOpen || loading || saving || reverting || renderingSingle || uploadingRoll || uploadingMusic || uploadingThumb || polishingHinglish) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.metaKey || e.ctrlKey) && ['z', 'y'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        if (e.shiftKey || e.key.toLowerCase() === 'y') handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (tag === 'BUTTON' || (e.target as Element)?.closest('.cs-effects')) return;
       if (e.code === 'Space') {
         e.preventDefault();
         togglePlay();
@@ -766,7 +879,8 @@ export default function VideoTimelineEditorModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    isOpen, loading, togglePlay, seekVideoTo, sourceTime,
+    isOpen, loading, togglePlay, seekVideoTo, sourceTime, handleUndo, handleRedo,
+    saving, reverting, renderingSingle, uploadingRoll, uploadingMusic, uploadingThumb, polishingHinglish,
     handleSplitAtPlayhead, handleDeleteSegment, keepSegments.length, selectedSegIdx,
   ]);
 
@@ -863,7 +977,7 @@ export default function VideoTimelineEditorModal({
       pushUndo();
       setCustomMusicPath(res.music_path);
       setUploadedMusicName(res.filename);
-      setMusicPreset('none');
+      selectMusic('custom', res.filename);
     } catch (err: unknown) {
       setSaveError(err instanceof Error ? err.message : 'Music upload failed');
     } finally {
@@ -891,6 +1005,9 @@ export default function VideoTimelineEditorModal({
 
   const handleSaveAndRender = async (renderCandidateNow = false) => {
     if (!target || keepSegments.length === 0) return;
+    if(effectivePlan.layers.titles!==false&&effectivePlan.title_fx?.some(t=>t.start>=finalDuration)){
+      setSaveError('Move the title into the finished clip or disable Titles in Layers.');return;
+    }
     if (renderCandidateNow) {
       setRenderingSingle(true);
     } else {
@@ -917,17 +1034,21 @@ export default function VideoTimelineEditorModal({
           music_preset: musicPreset,
           music_volume: musicVolume,
           speed,
+          aspect_ratio:ratio, split_left_x:split.left, split_right_x:split.right,
           reframe_mode: reframeMode,
           crop_offset_x: cropOffsetX,
-          end_card_thumbnail: endCardThumbnail,
+          end_card_thumbnail: endCardThumbnail || "",
           end_card_duration: endCardDuration,
           rendered_clip_url: undefined,
+          custom_music_path: customMusicPath || "",
+          edit_plan: effectivePlan,
         };
         if (renderCandidateNow) {
           const renderedClip = await renderSingleCandidate(target.jobId, target.clipIndex, updated);
           const withRender: ReviewCandidate = {
             ...updated,
-            duration: renderedClip.duration,
+            ...renderedClip,
+            clip_index:updated.clip_index,
             rendered_clip_url: renderedClip.download_url,
             rendered_updated_at: renderedClip.updated_at || Date.now(),
           };
@@ -937,6 +1058,7 @@ export default function VideoTimelineEditorModal({
           target.onSaveCandidate(updated);
           onSaved?.(updated);
         }
+        clearDraft();
         onClose();
         return;
       }
@@ -954,15 +1076,17 @@ export default function VideoTimelineEditorModal({
           color_filter: colorFilter,
           music_preset: musicPreset,
           music_volume: musicVolume,
-          custom_music_path: customMusicPath ?? undefined,
+          custom_music_path: customMusicPath || "",
           speed,
+          aspect_ratio:ratio, split_left_x:split.left, split_right_x:split.right,
           reframe_mode: reframeMode,
-          crop_offset_x: reframeMode === 'manual' ? cropOffsetX : undefined,
+          crop_offset_x: cropOffsetX,
           end_card_thumbnail: endCardThumbnail ?? '',
           end_card_duration: endCardDuration,
-          edit_plan: editPlan ?? undefined,
+          edit_plan: effectivePlan,
         });
         onSaved?.({ ...updatedClip, updated_at: Date.now() });
+        clearDraft();
         onClose();
         return;
       }
@@ -981,13 +1105,14 @@ export default function VideoTimelineEditorModal({
           color_filter: colorFilter,
           music_preset: musicPreset,
           music_volume: musicVolume,
-          custom_music_path: customMusicPath ?? undefined,
+          custom_music_path: customMusicPath || "",
           speed,
           end_card_thumbnail: endCardThumbnail ?? '',
           end_card_duration: endCardDuration,
-          edit_plan: editPlan ?? undefined,
+          edit_plan: effectivePlan,
         });
         onSaved?.(res);
+        clearDraft();
         onClose();
       }
     } catch (err: unknown) {
@@ -1008,12 +1133,14 @@ export default function VideoTimelineEditorModal({
           reset_to_original: true,
         });
         onSaved?.({ ...restored, updated_at: Date.now() });
+        clearDraft();
         onClose();
       } else if (target.kind === 'video') {
         const restored = await editAndReRenderVideo(target.videoId, {
           reset_to_original: true,
         });
         onSaved?.(restored);
+        clearDraft();
         onClose();
       }
     } catch (err: unknown) {
@@ -1024,9 +1151,13 @@ export default function VideoTimelineEditorModal({
   };
 
   if (!isOpen || !target) return null;
+  const pending = saving || renderingSingle || reverting || uploadingThumb || uploadingMusic || uploadingRoll || polishingHinglish;
+  const match = (cap: EditableCaption) => cap.text.toLocaleLowerCase().includes(search.toLocaleLowerCase());
+  const matches = search ? captions.filter(match) : [];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+    <dialog ref={dialog} className="cs-dialog cs-themed" aria-label="Clip editor"
+      onCancel={e => { e.preventDefault(); if (!pending) onClose(); }}>
       <div className="bg-zinc-950 border border-zinc-800 rounded-2xl w-full max-w-6xl h-[94vh] flex flex-col shadow-2xl overflow-hidden">
         {/* ── Top Bar ── */}
         <div className="px-4 py-3 border-b border-zinc-800 bg-zinc-900/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -1036,33 +1167,37 @@ export default function VideoTimelineEditorModal({
             </div>
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                Timeline Edit Window
+                Clip editor
                 <span className="text-[11px] font-mono bg-zinc-800 text-purple-300 px-2 py-0.5 rounded-md border border-zinc-700">
                   {finalDuration.toFixed(1)}s ({keepSegments.length} seg{keepSegments.length > 1 ? 's' : ''})
                 </span>
               </h3>
-              <p className="text-[11px] text-zinc-400 hidden sm:block">
-                Trim edges, split & cut middle sections, fix captions, and customize look before rendering.
+              <p className="text-[11px] text-zinc-400">
+                {draft.status||'Ready'} · {fmtSec(sourceTime)} in source
               </p>
+              {draft.controls}
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleUndo}
-              disabled={undoStack.length === 0 || saving || reverting}
+              disabled={!undoStack.length || pending}
               className="flex items-center gap-1.5 text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 px-3 py-1.5 rounded-lg disabled:opacity-40 transition-colors"
               title="Undo last edit"
             >
               <Undo2 className="w-3.5 h-3.5" /> Undo {undoStack.length > 0 ? `(${undoStack.length})` : ''}
             </button>
 
+            <button type="button" className="cs-btn" onClick={handleRedo} disabled={!redoStack.length || pending}
+              title="Redo last edit"><Redo2 size={14}/> Redo</button>
+
             {target.kind !== 'candidate' && hasOriginalBackup && (
               <button
                 type="button"
                 onClick={handleRevertToOriginal}
-                disabled={saving || reverting}
+                disabled={pending}
                 className="flex items-center gap-1.5 text-xs font-medium bg-amber-950/50 hover:bg-amber-900/60 text-amber-300 border border-amber-700/50 px-3 py-1.5 rounded-lg disabled:opacity-40 transition-colors"
                 title="Restore original unedited version"
               >
@@ -1076,16 +1211,16 @@ export default function VideoTimelineEditorModal({
                 <button
                   type="button"
                   onClick={() => handleSaveAndRender(false)}
-                  disabled={loading || saving || renderingSingle || reverting}
+                  disabled={!ready || pending}
                   className="flex items-center gap-1.5 text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-white px-3.5 py-2 rounded-lg border border-zinc-700 disabled:opacity-50 transition-all"
                 >
                   {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                  Save Only
+                  Save edits
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSaveAndRender(true)}
-                  disabled={loading || saving || renderingSingle || reverting}
+                  disabled={!ready || pending}
                   className="flex items-center gap-1.5 text-xs font-bold bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white px-4 py-2 rounded-lg shadow-lg shadow-purple-500/20 disabled:opacity-50 transition-all"
                 >
                   {renderingSingle ? (
@@ -1094,7 +1229,7 @@ export default function VideoTimelineEditorModal({
                     </>
                   ) : (
                     <>
-                      <Sparkles className="w-3.5 h-3.5" /> Render Only This Clip
+                      <Sparkles className="w-3.5 h-3.5" /> Save & preview
                     </>
                   )}
                 </button>
@@ -1103,7 +1238,7 @@ export default function VideoTimelineEditorModal({
               <button
                 type="button"
                 onClick={() => handleSaveAndRender(false)}
-                disabled={loading || saving || reverting}
+                disabled={!ready || pending}
                 className="flex items-center gap-1.5 text-xs font-bold bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white px-4 py-2 rounded-lg shadow-lg shadow-purple-500/20 disabled:opacity-50 transition-all"
               >
                 {saving ? (
@@ -1112,7 +1247,7 @@ export default function VideoTimelineEditorModal({
                   </>
                 ) : (
                   <>
-                    <Check className="w-3.5 h-3.5" /> Render This Version
+                    <Check className="w-3.5 h-3.5" /> Render changes
                   </>
                 )}
               </button>
@@ -1121,7 +1256,8 @@ export default function VideoTimelineEditorModal({
             <button
               type="button"
               onClick={onClose}
-              disabled={saving || reverting}
+              aria-label="Close editor"
+              disabled={pending}
               className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-zinc-800 transition-colors"
             >
               <X className="w-5 h-5" />
@@ -1129,6 +1265,15 @@ export default function VideoTimelineEditorModal({
           </div>
         </div>
 
+        {!!ready&&effectivePlan.layers.titles!==false&&(editPlan?.title_fx?.length??0)>(effectivePlan.title_fx?.length??0)&&(
+          <div className="flex flex-wrap justify-between gap-2 bg-zinc-900 text-xs text-amber-300 p-3">
+            A cut removed one or more titles. They will be skipped unless restored.
+            <button type="button" className="underline" onClick={()=>{
+              pushUndo();
+              commitPlan({...effectivePlan,title_fx:editPlan?.title_fx?.map(t=>({...t,start:Math.min(t.start,Math.max(0,finalDuration-t.seconds))}))});
+            }}>Move inside clip</button>
+          </div>
+        )}
         {saveError && (
           <div className="px-4 py-2 bg-red-950/60 border-b border-red-800/60 text-red-200 text-xs flex items-center justify-between">
             <span>{saveError}</span>
@@ -1156,10 +1301,10 @@ export default function VideoTimelineEditorModal({
           </div>
         ) : (
           <>
-            <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+            <div inert={pending} className="cs-edit-grid flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
               {/* ── Center/Left: 9:16 Live Preview ── */}
               <div className="lg:col-span-6 bg-zinc-950 flex flex-col items-center justify-center p-3 relative border-b lg:border-b-0 lg:border-r border-zinc-800 min-h-0">
-                <div className="relative h-full max-h-[420px] aspect-[9/16] bg-black rounded-2xl overflow-hidden border border-zinc-800 shadow-2xl flex items-center justify-center">
+                <div style={{aspectRatio:ratio.replace(':','/')}} className="relative h-full max-w-full max-h-[420px] bg-black rounded-2xl overflow-hidden border border-zinc-800 shadow-2xl flex items-center justify-center">
                   {sourceUrl && (
                     <video
                       ref={videoRef}
@@ -1175,10 +1320,11 @@ export default function VideoTimelineEditorModal({
                       className="w-full h-full object-cover transition-all duration-300"
                       style={{
                         filter: `${getCssFilter(colorFilter) === 'none' ? '' : getCssFilter(colorFilter)} ${
-                          endCardThumbUrl && editedTime >= Math.max(0, totalRawDuration - endCardDuration)
+                          endCardThumbUrl && editedTime >= Math.max(0, totalRawDuration - endCardDuration * speed)
                             ? 'blur(1.2px) brightness(0.92)'
                             : ''
                         }`.trim() || 'none',
+                        objectFit: ['screen','fit','split'].includes(reframeMode)?'contain':'cover',
                         objectPosition:
                           reframeMode === 'manual' ? `${cropOffsetX * 100}% center` : '50% center',
                       }}
@@ -1186,12 +1332,12 @@ export default function VideoTimelineEditorModal({
                   )}
 
                   {/* Subtle ~10% Black Background Dim during End-Card */}
-                  {endCardThumbUrl && editedTime >= Math.max(0, totalRawDuration - endCardDuration) && (
+                  {endCardThumbUrl && editedTime >= Math.max(0, totalRawDuration - endCardDuration * speed) && (
                     <div className="absolute inset-0 bg-black/10 pointer-events-none transition-opacity duration-300" />
                   )}
 
                   {/* Live End-Card Promo Thumbnail Preview (Lower ~65% position, Last N seconds) */}
-                  {endCardThumbUrl && editedTime >= Math.max(0, totalRawDuration - endCardDuration) && (
+                  {endCardThumbUrl && editedTime >= Math.max(0, totalRawDuration - endCardDuration * speed) && (
                     <div className="absolute top-[65%] -translate-y-1/2 inset-x-0 flex justify-center pointer-events-none animate-in fade-in zoom-in-95 duration-300">
                       <img
                         src={endCardThumbUrl}
@@ -1271,7 +1417,7 @@ export default function VideoTimelineEditorModal({
                         <div
                           className="absolute inset-y-0 right-0 bg-amber-400/50"
                           style={{
-                            width: `${Math.min(100, (endCardDuration / totalRawDuration) * 100)}%`,
+                            width: `${Math.min(100, (endCardDuration * speed / totalRawDuration) * 100)}%`,
                           }}
                           title={`End-Card Promo (${endCardDuration}s)`}
                         />
@@ -1358,17 +1504,21 @@ export default function VideoTimelineEditorModal({
               <div className="lg:col-span-6 flex flex-col min-h-0 bg-zinc-900/40">
                 <div className="flex border-b border-zinc-800 px-3 pt-2 gap-1 shrink-0">
                   {[
-                    { id: 'captions' as const, label: 'Captions', icon: Type },
-                    { id: 'layers' as const, label: '7-Layer Remotion', icon: Layers },
-                    { id: 'style' as const, label: 'Style & Title', icon: Sparkles },
-                    { id: 'audio' as const, label: 'Audio, Crop & Promo', icon: Sliders },
+                    { id: 'captions' as const, label: 'Transcript', icon: Type },
+                    { id: 'layers' as const, label: 'Effects', icon: Layers },
+                    { id: 'style' as const, label: 'Style', icon: Sparkles },
+                    { id: 'audio' as const, label: 'Audio & crop', icon: Sliders },
                   ].map(tab => {
                     const Icon = tab.icon;
                     return (
                       <button
                         key={tab.id}
                         type="button"
-                        onClick={() => setRightTab(tab.id)}
+                        disabled={pending}
+                        onClick={() => {
+                          if (tab.id === 'layers') { videoRef.current?.pause(); setPlaying(false); }
+                          setRightTab(tab.id);
+                        }}
                         className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-t-xl border-b-2 transition-colors ${
                           rightTab === tab.id
                             ? 'border-purple-500 text-white bg-zinc-900'
@@ -1389,31 +1539,16 @@ export default function VideoTimelineEditorModal({
                       sourceUrl={sourceUrl}
                       keepSegments={keepSegments}
                       captions={captions}
-                      editPlan={
-                        editPlan || {
-                          version: 1,
-                          vibe: 'viral',
-                          layers: {
-                            clean_audio: true,
-                            captions: applyCaptions,
-                            zooms: true,
-                            broll: false,
-                            transitions: true,
-                            sfx: true,
-                            music: musicPreset !== 'none',
-                          },
-                          keep_segments: keepSegments,
-                          zooms: [],
-                          broll: [],
-                          transitions: [],
-                          sfx: [],
-                          captions: { style: subtitleStyle },
-                          music: { preset: musicPreset, volume: musicVolume },
-                          clean_audio: { enabled: true, loudnorm: true },
-                        }
-                      }
+                      editPlan={effectivePlan}
+                      customStyle={customStyle}
+                      reframeMode={reframeMode}
+                      cropOffsetX={cropOffsetX}
+                      ratio={ratio}
+                      split={split}
+                      onUploadState={setUploadingRoll}
                       onChangeEditPlan={(nextPlan) => {
-                        setEditPlan(nextPlan);
+                        pushUndo();
+                        commitPlan(nextPlan);
                         setApplyCaptions(nextPlan.layers.captions);
                       }}
                       subtitleStyle={subtitleStyle}
@@ -1424,12 +1559,11 @@ export default function VideoTimelineEditorModal({
 
                   {rightTab === 'captions' && (
                     <div className="space-y-3">
-                      {target.kind === 'video' && (
-                        <label className="flex items-center justify-between bg-zinc-900 border border-zinc-800 rounded-xl p-3 cursor-pointer">
+                      <label className="flex items-center justify-between bg-zinc-900 border border-zinc-800 rounded-xl p-3 cursor-pointer">
                           <div>
-                            <p className="text-xs font-bold text-white">Burn Edited Captions Into Video</p>
+                            <p className="text-xs font-bold text-white">Show captions on video</p>
                             <p className="text-[11px] text-zinc-400">
-                              Keep OFF if this Short already has burned captions and you only want to trim/filter.
+                              Switch off if your source already includes subtitles.
                             </p>
                           </div>
                           <input
@@ -1442,7 +1576,6 @@ export default function VideoTimelineEditorModal({
                             className="w-4 h-4 accent-purple-500"
                           />
                         </label>
-                      )}
 
                       {/* Caption Action Toolbar: Add at Playhead + AI Hinglish Polish */}
                       <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-900 border border-zinc-800 rounded-xl p-2.5">
@@ -1462,7 +1595,7 @@ export default function VideoTimelineEditorModal({
                           title="Convert Hindi / rough speech into clean Romanized Hinglish captions"
                         >
                           {polishingHinglish ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
-                          {polishingHinglish ? 'Fixing...' : 'AI Fix Hinglish'}
+                          {polishingHinglish ? 'Fixing...' : 'Convert to Hinglish'}
                         </button>
                       </div>
 
@@ -1476,7 +1609,21 @@ export default function VideoTimelineEditorModal({
                           <p className="text-[11px] text-zinc-400">
                             Jump, edit text, adjust start/end timing, or click scissors to cut that sentence out of the video.
                           </p>
+                          <div className="cs-row cs-search">
+                            <input type="search" aria-label="Find transcript text" placeholder="Find in transcript"
+                              value={search} onChange={e => setSearch(e.target.value)}/>
+                            <input aria-label="Replacement text" placeholder="Replace with"
+                              value={replace} onChange={e => setReplace(e.target.value)}/>
+                            <button className="cs-btn" disabled={!matches.length} onClick={() => {
+                              pushUndo();
+                              const pattern = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+                              setCaptions(prev => prev.map(cap => match(cap) ?
+                                {...cap, words: undefined, text: cap.text.replace(pattern, () => replace)} : cap));
+                              setSearch('');
+                            }}>Replace all{search && ' (' + matches.length + ')'}</button>
+                          </div>
                           {captions.map((cap, idx) => {
+                            if (search && !match(cap)) return null;
                             const inKeep = isInsideSegments((cap.start + cap.end) / 2, keepSegments) !== -1;
                             const isCurrent = sourceTime >= cap.start && sourceTime <= cap.end;
                             return (
@@ -1501,12 +1648,13 @@ export default function VideoTimelineEditorModal({
                                   </button>
                                   <input
                                     type="text"
+                                    aria-label={'Caption at ' + fmtSec(cap.start)}
                                     value={cap.text}
                                     onChange={e => {
                                       const val = e.target.value;
                                       setCaptions(prev =>
                                         prev.map((item, cIdx) =>
-                                          cIdx === idx ? { ...item, text: val } : item
+                                          cIdx === idx ? { ...item, words: undefined, text: val } : item
                                         )
                                       );
                                     }}
@@ -1563,7 +1711,7 @@ export default function VideoTimelineEditorModal({
                                       onClick={() => {
                                         pushUndo();
                                         setCaptions(prev => prev.map((it, cIdx) =>
-                                          cIdx === idx ? { ...it, start: Number(Math.max(0, it.start - 0.2).toFixed(2)) } : it
+                                          cIdx === idx ? { ...it, words: undefined, start: Number(Math.max(0, it.start - 0.2).toFixed(2)) } : it
                                         ));
                                       }}
                                       className="px-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded"
@@ -1575,7 +1723,7 @@ export default function VideoTimelineEditorModal({
                                       onClick={() => {
                                         pushUndo();
                                         setCaptions(prev => prev.map((it, cIdx) =>
-                                          cIdx === idx ? { ...it, start: Number(Math.min(it.end - 0.2, it.start + 0.2).toFixed(2)) } : it
+                                          cIdx === idx ? { ...it, words: undefined, start: Number(Math.min(it.end - 0.2, it.start + 0.2).toFixed(2)) } : it
                                         ));
                                       }}
                                       className="px-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded"
@@ -1590,7 +1738,7 @@ export default function VideoTimelineEditorModal({
                                       onClick={() => {
                                         pushUndo();
                                         setCaptions(prev => prev.map((it, cIdx) =>
-                                          cIdx === idx ? { ...it, end: Number(Math.max(it.start + 0.2, it.end - 0.2).toFixed(2)) } : it
+                                          cIdx === idx ? { ...it, words: undefined, end: Number(Math.max(it.start + 0.2, it.end - 0.2).toFixed(2)) } : it
                                         ));
                                       }}
                                       className="px-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded"
@@ -1602,7 +1750,7 @@ export default function VideoTimelineEditorModal({
                                       onClick={() => {
                                         pushUndo();
                                         setCaptions(prev => prev.map((it, cIdx) =>
-                                          cIdx === idx ? { ...it, end: Number(Math.min(sourceDuration || it.end + 1, it.end + 0.2).toFixed(2)) } : it
+                                          cIdx === idx ? { ...it, words: undefined, end: Number(Math.min(sourceDuration || it.end + 1, it.end + 0.2).toFixed(2)) } : it
                                         ));
                                       }}
                                       className="px-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded"
@@ -1627,7 +1775,7 @@ export default function VideoTimelineEditorModal({
                         <input
                           type="text"
                           value={title}
-                          onChange={e => setTitle(e.target.value)}
+                          onFocus={pushUndo} onChange={e => setTitle(e.target.value)}
                           className="w-full bg-zinc-950 border border-zinc-800 focus:border-purple-500 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
                         />
                       </div>
@@ -1639,7 +1787,7 @@ export default function VideoTimelineEditorModal({
                         <input
                           type="text"
                           value={hookText}
-                          onChange={e => setHookText(e.target.value)}
+                          onFocus={pushUndo} onChange={e => setHookText(e.target.value)}
                           placeholder="Leave empty for no top hook banner"
                           className="w-full bg-zinc-950 border border-zinc-800 focus:border-purple-500 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
                         />
@@ -1698,7 +1846,7 @@ export default function VideoTimelineEditorModal({
                               <button
                                 key={pos}
                                 type="button"
-                                onClick={() => setCustomStyle(p => ({ ...p, position: pos }))}
+                                onClick={() => { pushUndo(); setCustomStyle(p => ({ ...p, position: pos })); }}
                                 className={`flex-1 py-1.5 rounded-lg text-[11px] font-semibold capitalize ${
                                   customStyle.position === pos
                                     ? 'bg-purple-600 text-white'
@@ -1721,7 +1869,7 @@ export default function VideoTimelineEditorModal({
                             min={36}
                             max={115}
                             value={customStyle.font_size || 72}
-                            onChange={e =>
+                            onFocus={pushUndo} onChange={e =>
                               setCustomStyle(p => ({ ...p, font_size: Number(e.target.value) }))
                             }
                             className="w-full accent-purple-500"
@@ -1734,7 +1882,7 @@ export default function VideoTimelineEditorModal({
                             <input
                               type="color"
                               value={customStyle.primary_color || '#FFE600'}
-                              onChange={e =>
+                              onFocus={pushUndo} onChange={e =>
                                 setCustomStyle(p => ({ ...p, primary_color: e.target.value }))
                               }
                               className="w-8 h-7 rounded bg-transparent cursor-pointer"
@@ -1755,7 +1903,7 @@ export default function VideoTimelineEditorModal({
                             min={1}
                             max={6}
                             value={customStyle.chunk_size || 4}
-                            onChange={e =>
+                            onFocus={pushUndo} onChange={e =>
                               setCustomStyle(p => ({ ...p, chunk_size: Number(e.target.value) }))
                             }
                             className="w-full accent-purple-500"
@@ -1767,7 +1915,7 @@ export default function VideoTimelineEditorModal({
                           <input
                             type="checkbox"
                             checked={Boolean(customStyle.box_enabled)}
-                            onChange={e =>
+                            onFocus={pushUndo} onChange={e =>
                               setCustomStyle(p => ({ ...p, box_enabled: e.target.checked }))
                             }
                             className="w-4 h-4 accent-purple-500"
@@ -1783,7 +1931,7 @@ export default function VideoTimelineEditorModal({
                             <input
                               type="checkbox"
                               checked={Boolean(customStyle.glow_enabled)}
-                              onChange={e =>
+                              onFocus={pushUndo} onChange={e =>
                                 setCustomStyle(p => ({ ...p, glow_enabled: e.target.checked }))
                               }
                               className="w-4 h-4 accent-cyan-400"
@@ -1798,7 +1946,7 @@ export default function VideoTimelineEditorModal({
                                   <button
                                     key={col}
                                     type="button"
-                                    onClick={() => setCustomStyle(p => ({ ...p, glow_color: col }))}
+                                    onClick={() => { pushUndo(); setCustomStyle(p => ({ ...p, glow_color: col })); }}
                                     style={{ backgroundColor: col }}
                                     className={`w-5 h-5 rounded-full border-2 ${
                                       customStyle.glow_color === col ? 'border-white scale-110' : 'border-transparent opacity-70'
@@ -1809,7 +1957,7 @@ export default function VideoTimelineEditorModal({
                                 <input
                                   type="color"
                                   value={customStyle.glow_color || '#00F0FF'}
-                                  onChange={e => setCustomStyle(p => ({ ...p, glow_color: e.target.value }))}
+                                  onFocus={pushUndo} onChange={e => setCustomStyle(p => ({ ...p, glow_color: e.target.value }))}
                                   className="w-6 h-6 rounded bg-transparent cursor-pointer"
                                 />
                               </div>
@@ -1833,7 +1981,7 @@ export default function VideoTimelineEditorModal({
                             <button
                               key={f.id}
                               type="button"
-                              onClick={() => setColorFilter(f.id)}
+                              onClick={() => { pushUndo(); setColorFilter(f.id); }}
                               className={`p-2 rounded-xl border text-center transition-all ${
                                 colorFilter === f.id
                                   ? 'border-purple-500 bg-purple-500/10 text-white'
@@ -1860,7 +2008,7 @@ export default function VideoTimelineEditorModal({
                             <button
                               key={s}
                               type="button"
-                              onClick={() => setSpeed(s)}
+                              onClick={() => { pushUndo(); setSpeed(s); }}
                               className={`py-1.5 rounded-lg text-xs font-bold border ${
                                 speed === s
                                   ? 'border-pink-500 bg-pink-500/20 text-pink-300'
@@ -1877,42 +2025,33 @@ export default function VideoTimelineEditorModal({
                       {target.kind !== 'video' && (
                         <div className="space-y-2 bg-zinc-900 border border-zinc-800 rounded-xl p-3">
                           <label className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
-                            <Crop className="w-3.5 h-3.5 text-cyan-400" /> 9:16 Framing / Crop
+                            <Crop className="w-3.5 h-3.5 text-cyan-400" /> Output & framing
+                            <select aria-label="Clip aspect ratio" className="ml-auto bg-zinc-800 p-1 rounded-lg" value={ratio}
+                              onChange={e=>{pushUndo();setRatio(e.target.value as Ratio);}}>
+                              {ratios.map(item=><option key={item}>{item}</option>)}
+                            </select>
                           </label>
                           <div className="grid grid-cols-3 gap-1.5">
-                            {(['auto', 'center', 'manual'] as const).map(mode => (
+                            {(['auto', 'speaker', 'split', 'center', 'manual', 'screen', 'fit'] as const).map(mode => (
                               <button
                                 key={mode}
                                 type="button"
-                                onClick={() => setReframeMode(mode)}
+                                onClick={() => { pushUndo(); setReframeMode(mode); }}
                                 className={`py-1.5 rounded-lg text-xs font-semibold capitalize border ${
                                   reframeMode === mode
                                     ? 'border-cyan-500 bg-cyan-500/15 text-cyan-300'
                                     : 'border-zinc-800 bg-zinc-950 text-zinc-400'
                                 }`}
                               >
-                                {mode === 'auto' ? 'Auto Face' : mode}
+                                {mode === 'speaker' ? 'Active speaker' : mode === 'split' ? 'Two speakers' : mode==='screen'?'Screen + speaker':mode}
                               </button>
                             ))}
                           </div>
-                          {reframeMode === 'manual' && (
-                            <div className="space-y-1 pt-1">
-                              <div className="flex justify-between text-[11px] text-zinc-400">
-                                <span>Left</span>
-                                <span className="font-mono text-cyan-300">{Math.round(cropOffsetX * 100)}%</span>
-                                <span>Right</span>
-                              </div>
-                              <input
-                                type="range"
-                                min={0}
-                                max={1}
-                                step={0.02}
-                                value={cropOffsetX}
-                                onChange={e => setCropOffsetX(parseFloat(e.target.value))}
-                                className="w-full accent-cyan-500"
-                              />
-                            </div>
-                          )}
+                          <CropPins mode={reframeMode} positions={{...split,center:cropOffsetX}} onFocus={pushUndo}
+                            change={({left,right,center})=>{setCropOffsetX(center);setSplit({left,right});}}/>
+                          <SceneFraming duration={finalDuration} time={editedTime/speed} speed={speed}
+                            items={effectivePlan.framing_scenes||[]}
+                            onChange={framing_scenes=>{pushUndo();commitPlan({...effectivePlan,framing_scenes});}}/>
                         </div>
                       )}
 
@@ -1973,7 +2112,7 @@ export default function VideoTimelineEditorModal({
                                 max={10}
                                 step={0.5}
                                 value={endCardDuration}
-                                onChange={e => setEndCardDuration(parseFloat(e.target.value))}
+                                onFocus={pushUndo} onChange={e => setEndCardDuration(parseFloat(e.target.value))}
                                 className="w-full accent-amber-500"
                               />
                             </div>
@@ -2008,6 +2147,8 @@ export default function VideoTimelineEditorModal({
                             <button
                               type="button"
                               onClick={() => {
+                                pushUndo();
+                                selectMusic("none");
                                 setCustomMusicPath(null);
                                 setUploadedMusicName(null);
                               }}
@@ -2023,7 +2164,7 @@ export default function VideoTimelineEditorModal({
                                 <button
                                   key={p.id}
                                   type="button"
-                                  onClick={() => setMusicPreset(p.id)}
+                                  onClick={() => { pushUndo(); selectMusic(p.id); }}
                                   className={`flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs ${
                                     musicPreset === p.id
                                       ? 'border-purple-500 bg-purple-500/15 text-white'
@@ -2059,7 +2200,7 @@ export default function VideoTimelineEditorModal({
                               max={0.5}
                               step={0.01}
                               value={musicVolume}
-                              onChange={e => setMusicVolume(parseFloat(e.target.value))}
+                              onFocus={pushUndo} onChange={e => setMusicVolume(parseFloat(e.target.value))}
                               className="w-full accent-purple-500"
                             />
                           </div>
@@ -2072,7 +2213,7 @@ export default function VideoTimelineEditorModal({
             </div>
 
             {/* ── Bottom: CapCut Multi-Track Timeline ── */}
-            <div className="border-t border-zinc-800 bg-zinc-900/90 p-3 space-y-2 shrink-0 select-none">
+            <div inert={pending} className="border-t border-zinc-800 bg-zinc-900/90 p-3 space-y-2 shrink-0 select-none">
               {/* Timeline Toolbar: Mark In/Out Cut Range + Fine Nudge + Zoom */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2438,6 +2579,6 @@ export default function VideoTimelineEditorModal({
           </>
         )}
       </div>
-    </div>
+    </dialog>
   );
 }

@@ -3,6 +3,8 @@
 import React, { useMemo } from 'react';
 import {
   AbsoluteFill,
+  Audio,
+  Sequence,
   Series,
   Video,
   interpolate,
@@ -10,10 +12,15 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { EditPlan, EditableCaption } from '@/lib/constants';
+import type { Framing } from '../editorTimeline';
+import { API_BASE_URL, EditPlan, EditableCaption, CustomSubtitleStyleConfig } from '@/lib/constants';
 
 export interface MoonshotCompositionProps {
   sourceUrl: string;
+  reframeMode?: Framing;
+  split?:{left:number;right:number};
+  cropOffsetX?: number;
+  customStyle?: CustomSubtitleStyleConfig;
   keepSegments: [number, number][];
   captions: EditableCaption[];
   editPlan: EditPlan;
@@ -93,7 +100,7 @@ function getCssFilter(colorFilter?: string): string {
 }
 
 export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
-  sourceUrl,
+  sourceUrl, reframeMode, cropOffsetX = .5, customStyle, split,
   keepSegments,
   captions,
   editPlan,
@@ -105,6 +112,11 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
   const { fps } = useVideoConfig();
   const safeSpeed = Math.max(0.25, Math.min(4, speed || 1));
   const editedTimeSec = (frame / fps) * safeSpeed;
+  const scene=editPlan.framing_scenes?.find(s=>s.start<=editedTimeSec&&editedTimeSec<s.end);
+  const framing=scene?.mode||reframeMode;
+  const topPin=scene?.split_left_x??split?.left??.25;
+  const bottomPin=scene?.split_right_x??split?.right??.75;
+  const pin=scene?.crop_offset_x??cropOffsetX;
 
   const layers = editPlan?.layers ?? {
     clean_audio: true,
@@ -120,10 +132,11 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
   let zoomScale = 1;
   if (layers.zooms && editPlan?.zooms?.length) {
     for (const z of editPlan.zooms) {
-      if (editedTimeSec >= z.start && editedTimeSec <= z.end) {
+      if (z.end > z.start && editedTimeSec >= z.start && editedTimeSec <= z.end) {
+        const ease = Math.min((z.end - z.start) / 3, z.style === 'punch' ? .08 : .22);
         const progress = interpolate(
           editedTimeSec,
-          [z.start, z.start + 0.18, z.end - 0.18, z.end],
+          [z.start, z.start + ease, z.end - ease, z.end],
           [1, z.scale || 1.12, z.scale || 1.12, 1],
           { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
         );
@@ -134,13 +147,16 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
 
   // Layer 5: Transition flash opacity
   let flashOpacity = 0;
+  let transitionColor = "#fff";
   if (layers.transitions && editPlan?.transitions?.length) {
     for (const tr of editPlan.transitions) {
-      if (tr.type === 'flash' && Math.abs(editedTimeSec - tr.at) <= 0.12) {
+      const half = (tr.duration || .24) * safeSpeed / 2;
+      if (['flash','dip'].includes(tr.type) && Math.abs(editedTimeSec - tr.at) <= half) {
+        transitionColor = tr.type === 'dip' ? '#000' : '#fff';
         flashOpacity = interpolate(
           Math.abs(editedTimeSec - tr.at),
-          [0, 0.12],
-          [0.42, 0],
+          [0, half],
+          [tr.type === 'dip' ? 1 : .42, 0],
           { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
         );
       }
@@ -153,12 +169,12 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
     [captions, keepSegments],
   );
 
-  const chunkSize =
+  const chunkSize = customStyle?.chunk_size || (
     subtitleStyle === 'impact_1word' || subtitleStyle === 'big_center_word'
       ? 1
       : subtitleStyle === 'hormozi_pop' || subtitleStyle === 'neon_cyber'
       ? 3
-      : 4;
+      : 4);
 
   let activeChunk: MappedWord[] = [];
   let activeWordIdx = -1;
@@ -182,7 +198,7 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
     subtitleStyle === 'boxed_highlight' ||
     subtitleStyle === 'hormozi_pop';
 
-  const activeColor =
+  const activeColor = customStyle?.primary_color || (
     subtitleStyle === 'hormozi_pop'
       ? '#A3FF00'
       : subtitleStyle === 'neon_cyber'
@@ -191,17 +207,13 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
       ? '#00F0FF'
       : subtitleStyle === 'active_box'
       ? '#FFFFFF'
-      : '#FACC15';
+      : '#FACC15');
 
   const wordPopScale = spring({
     frame: Math.max(0, frame % 12),
     fps,
     config: { damping: 14, stiffness: 220 },
   });
-
-  const activeSfx =
-    layers.sfx &&
-    editPlan?.sfx?.find((s) => Math.abs(editedTimeSec - s.at) <= 0.25);
 
   const activeBroll =
     layers.broll &&
@@ -227,15 +239,20 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
                 <Series.Sequence key={`${idx}-${segS}-${segE}`} durationInFrames={durFrames}>
                   <Video
                     src={sourceUrl}
-                    startFrom={Math.max(0, Math.floor(segS * fps))}
-                    endAt={Math.max(1, Math.ceil(segE * fps))}
+                    trimBefore={Math.max(0, Math.floor(segS * fps))}
+
                     playbackRate={safeSpeed}
                     style={{
                       width: '100%',
-                      height: '100%',
-                      objectFit: 'cover',
+                      height: framing==='split'?'50%':framing==='screen'?'60%':'100%',
+                      objectFit: framing==='fit'||framing==='screen'?'contain':'cover',
+                      objectPosition: framing==='manual'?pin*100+'% center':framing==='split'?topPin*100+'% center':'center',
                     }}
                   />
+                  {(framing==='split'||framing==='screen') && <Video muted src={sourceUrl}
+                    trimBefore={Math.max(0, Math.floor(segS * fps))}
+                    playbackRate={safeSpeed}
+                    style={{position: 'absolute', bottom: 0, width: '100%', height:framing==='screen'?'40%':'50%',objectFit:'cover',objectPosition:(framing==='screen'?pin:bottomPin)*100+'% center'}}/>}
                 </Series.Sequence>
               );
             },
@@ -245,6 +262,7 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
 
       {/* Layer 4: B-Roll Cutaway Overlay */}
       {activeBroll && activeBroll.url && (
+        <Sequence from={Math.round(activeBroll.start * fps / safeSpeed)} layout="none">
         <AbsoluteFill
           style={
             activeBroll.layout === 'card'
@@ -264,17 +282,29 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
           }
         >
           <Video
-            src={activeBroll.url}
+            muted
+            src={activeBroll.url.startsWith('/') ? API_BASE_URL + activeBroll.url : activeBroll.url}
             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
           />
         </AbsoluteFill>
+        </Sequence>
       )}
 
+      {layers.music && editPlan.music?.file && (
+        <Audio src={API_BASE_URL+'/api/sound/'+encodeURIComponent(editPlan.music.file)}
+          volume={editPlan.music.volume} loop />
+      )}
+      {layers.sfx && editPlan.sfx.map(event=>(
+        <Sequence key={event.id} from={Math.round(event.at*fps/safeSpeed)} durationInFrames={fps*2}>
+          <Audio src={API_BASE_URL+'/api/sound/'+(['pop','hit'].includes(event.type)?event.type:'whoosh')}
+            volume={event.volume}/>
+        </Sequence>
+      ))}
       {/* Layer 5: Transition Flash */}
       {flashOpacity > 0 && (
         <AbsoluteFill
           style={{
-            backgroundColor: '#ffffff',
+            backgroundColor: transitionColor,
             opacity: flashOpacity,
             pointerEvents: 'none',
           }}
@@ -285,7 +315,9 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
       {layers.captions && activeChunk.length > 0 && (
         <AbsoluteFill
           style={{
-            justifyContent: isCenter ? 'center' : 'flex-end',
+            justifyContent: customStyle?.position === 'top' ? 'flex-start' :
+              (customStyle?.position === 'center' || (!customStyle && isCenter)) ? 'center' : 'flex-end',
+            paddingTop: customStyle?.position === 'top' ? 160 : 0,
             alignItems: 'center',
             paddingLeft: 56,
             paddingRight: 56,
@@ -343,15 +375,15 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
                         ? 'var(--font-jakarta), sans-serif'
                         : 'var(--font-montserrat), var(--font-inter), sans-serif',
                     fontWeight: 900,
-                    fontSize:
+                    fontSize: customStyle?.font_size || (
                       subtitleStyle === 'impact_1word' ||
                       subtitleStyle === 'big_center_word'
                         ? 108
                         : subtitleStyle === 'hormozi_pop'
                         ? 78
-                        : 68,
+                        : subtitleStyle === 'editorial_bold' ? 88 : subtitleStyle === 'clean_creator' ? 80 : 68),
                     lineHeight: 1.12,
-                    color: isActive ? activeColor : '#FFFFFF',
+                    color: isActive ? activeColor : customStyle?.secondary_color || '#FFFFFF',
                     backgroundColor:
                       isActive && subtitleStyle === 'active_box'
                         ? '#4F46E5'
@@ -378,25 +410,11 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
         </AbsoluteFill>
       )}
 
-      {/* Layer 6 HUD Badge when SFX triggers */}
-      {activeSfx && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 36,
-            right: 36,
-            background: 'rgba(79,70,229,0.85)',
-            color: '#fff',
-            fontSize: 24,
-            fontWeight: 800,
-            padding: '10px 18px',
-            borderRadius: 999,
-            border: '2px solid rgba(255,255,255,0.25)',
-          }}
-        >
-          SFX: {activeSfx.type.toUpperCase()}
-        </div>
-      )}
+      {editPlan.layers.titles!==false && editPlan.title_fx?.map((title, index) => frame / fps >= title.start && frame / fps < title.start + title.seconds && (
+        <div key={index} style={{position: 'absolute', top: title.position + '%', width: '100%', textAlign: 'center',
+          color: title.color, fontSize: title.size, fontWeight: 900, fontFamily: title.font,
+          transform: 'translateY(-50%) rotate(' + title.tilt + 'deg)', textShadow: '0 4px 12px #101010'}}>{title.text}</div>
+      ))}
     </AbsoluteFill>
   );
 };

@@ -5,3 +5,8 @@ storage/
 .env
 .pytest_cache/
 test_*.py
+client_secret*.json
+*.key
+*.pem
+.env.*
+models/

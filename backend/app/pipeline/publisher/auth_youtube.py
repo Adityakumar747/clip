@@ -18,10 +18,10 @@ from app.db import get_db_connection, save_channel
 
 logger = logging.getLogger(__name__)
 
+REPORT_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly"
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.readonly",
-    "https://www.googleapis.com/auth/userinfo.profile"
 ]
 
 
@@ -29,7 +29,8 @@ def authenticate_youtube_with_client_secrets(
     client_secrets_path: str,
     channel_name: Optional[str] = None,
     channel_id: Optional[str] = None,
-    port: int = 8088
+    port: int = 8088,
+    analytics: bool = False
 ) -> Dict[str, Any]:
     """
     Launches browser OAuth flow to connect YouTube channel.
@@ -41,29 +42,30 @@ def authenticate_youtube_with_client_secrets(
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
 
-    flow = InstalledAppFlow.from_client_secrets_file(client_secrets_path, SCOPES)
-    creds = flow.run_local_server(port=port, prompt="consent", access_type="offline")
+    flow = InstalledAppFlow.from_client_secrets_file(client_secrets_path, SCOPES + ([REPORT_SCOPE] if analytics else []))
+    creds = flow.run_local_server(port=port, prompt="consent", access_type="offline",
+                                  timeout_seconds=180, authorization_prompt_message=None)
 
     # Retrieve channel info using YouTube API
     youtube = build("youtube", "v3", credentials=creds)
     channel_resp = youtube.channels().list(part="snippet", mine=True).execute()
 
-    yt_channel_name = "My YouTube Channel"
-    yt_channel_id = None
-    if channel_resp.get("items"):
-        item = channel_resp["items"][0]
-        yt_channel_name = item["snippet"]["title"]
-        yt_channel_id = item["id"]
+    if not channel_resp.get("items") or not creds.refresh_token:
+        raise ValueError("Please select a YouTube channel and grant offline access.")
+    item = channel_resp["items"][0]
+    yt_channel_name = item["snippet"]["title"]
+    yt_channel_id = item["id"]
 
     final_name = channel_name or yt_channel_name
 
     # Serialize authorized user credentials to JSON
-    creds_json = creds.to_json()
+    from app.account_storage import seal
+    creds_json = seal(creds.to_json())
 
     conn = get_db_connection()
     if channel_id:
         conn.execute(
-            "UPDATE channels SET credentials_json = ?, name = ? WHERE id = ?",
+            "UPDATE channels SET credentials_json = ?, name = ? WHERE id = ? AND platform='youtube'",
             (creds_json, final_name, channel_id)
         )
         saved_id = channel_id
@@ -104,5 +106,5 @@ if __name__ == "__main__":
         print(f"\n[SUCCESS] {res['message']}")
         print(f"Channel ID in database: {res['channel_id']}\n")
     except Exception as e:
-        print(f"\n[ERROR] Authentication failed: {e}\n")
+        print(f"\n[ERROR] Authentication failed ({type(e).__name__}).\n")
         sys.exit(1)

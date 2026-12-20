@@ -89,7 +89,7 @@ STYLE_PRESETS = {
     },
     "editorial_bold": {
         "font": "Plus Jakarta Sans",
-        "fontsize": 72,
+        "fontsize": 88,
         "primary_color": "&H0024BFFB",    # Warm Amber-Gold (#FBBF24)
         "secondary_color": "&H00FFFFFF",
         "outline_color": "&H0018181B",
@@ -222,7 +222,7 @@ STYLE_PRESETS = {
     },
     "clean_creator": {
         "font": "Poppins Black",
-        "fontsize": 64,
+        "fontsize": 80,
         "primary_color": "&H00FFFFFF",
         "secondary_color": "&H00D4D4D8",
         "outline_color": "&H00111111",
@@ -443,7 +443,9 @@ def _resolve_caption_words(cap: Dict[str, Any]) -> List[Dict[str, Any]]:
     c_start = float(cap["start"])
     c_end = max(c_start + 0.1, float(cap["end"]))
 
-    if orig_words and len(orig_words) == len(tokens):
+    if (orig_words and len(orig_words) == len(tokens)
+            and abs(float(orig_words[0]["start"]) - c_start) < .02
+            and abs(float(orig_words[-1]["end"]) - c_end) < .02):
         return [
             {
                 "word": tok,
@@ -476,6 +478,7 @@ def generate_ass_subtitles(
     custom_style: Optional[Dict[str, Any]] = None,
     custom_captions: Optional[List[Dict[str, Any]]] = None,
     show_hook_overlay: bool = False,
+    srt_output_path: Optional[str] = None,
 ) -> str:
     """
     Generates an Advanced SubStation Alpha (.ass) subtitle file.
@@ -522,6 +525,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
     events = []
+    cues = []
 
     def _emit_dialogue(t_s: str, t_e: str, plain_text: str, karaoke_text: str):
         if glow_enabled:
@@ -538,7 +542,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         t_end = format_ass_time(hook_scaled_end)
         events.append(f"Dialogue: 2,{t_start},{t_end},HookStyle,,0,0,0,,🔥 {hook_text.upper()}")
 
-    def _emit_mapped_words(word_list: List[Dict[str, Any]]):
+    def _emit_mapped_words(word_list: List[Dict[str, Any]], group_size: int):
         # Collect words overlapping any kept segment, remapped to edited timeline
         mapped_words: List[Dict[str, Any]] = []
         acc = 0.0
@@ -560,13 +564,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if not mapped_words:
             return
 
-        for i in range(0, len(mapped_words), chunk_size):
-            chunk = mapped_words[i:i + chunk_size]
+        for i in range(0, len(mapped_words), group_size):
+            chunk = mapped_words[i:i + group_size]
             c_start = max(0.0, chunk[0]["start"] / speed)
             c_end = chunk[-1]["end"] / speed
             if c_end <= c_start:
                 c_end = c_start + (0.5 / speed)
 
+            text = " ".join(str(w["word"]).strip() for w in chunk)
+            cues.append((c_start, c_end, text))
+            for w in chunk:
+                w["word"] = str(w["word"]).strip().replace("{", "｛").replace("}", "｝").replace("\\", "＼")
             if anim_mode == "pop_bounce":
                 for active_idx, aw in enumerate(chunk):
                     w_s = max(0.0, aw["start"] / speed)
@@ -635,51 +643,27 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     if custom_captions is not None:
         for cap in custom_captions:
-            if not cap.get("enabled", True):
-                continue
-            resolved = _resolve_caption_words(cap)
-            if not resolved:
-                continue
-            mapped_piece_words: List[Dict[str, Any]] = []
-            acc = 0.0
-            for seg_s, seg_e in norm_segments:
-                for w in resolved:
-                    ws, we = float(w["start"]), float(w["end"])
-                    if we > seg_s + 0.01 and ws < seg_e - 0.01:
-                        cs, ce = max(ws, seg_s), min(we, seg_e)
-                        if ce > cs:
-                            mapped_piece_words.append({
-                                "word": w["word"],
-                                "start": acc + (cs - seg_s),
-                                "end": acc + (ce - seg_s),
-                            })
-                acc += (seg_e - seg_s)
-            if mapped_piece_words:
-                c_start = max(0.0, mapped_piece_words[0]["start"] / speed)
-                c_end = max(c_start + (0.3 / speed), mapped_piece_words[-1]["end"] / speed)
-                k_text = ""
-                plain_words = []
-                for w in mapped_piece_words:
-                    dur_cs = max(10, int(round(((w["end"] - w["start"]) / speed) * 100)))
-                    k_text += f"{{\\k{dur_cs}}}{w['word']} "
-                    plain_words.append(w["word"])
-                _emit_dialogue(
-                    format_ass_time(c_start),
-                    format_ass_time(c_end),
-                    " ".join(plain_words),
-                    k_text.strip(),
-                )
+            if cap.get("enabled", True):
+                words = _resolve_caption_words(cap)
+                _emit_mapped_words(words, max(1, len(words)))
     else:
-        # Extract word timestamps from Whisper transcript
         for seg in segments or []:
-            words = seg.get("words", [])
-            if not words:
-                for m_s, m_e in map_source_interval_to_edited(float(seg["start"]), float(seg["end"]), norm_segments):
-                    t_s = format_ass_time(max(0.0, m_s / speed))
-                    t_e = format_ass_time(max(0.1 / speed, m_e / speed))
-                    _emit_dialogue(t_s, t_e, seg["text"], seg["text"])
-            else:
-                _emit_mapped_words(words)
+            if seg["end"] <= norm_segments[0][0] or seg["start"] >= norm_segments[-1][1]:
+                continue
+            words = seg.get("words") or _resolve_caption_words(seg)
+            _emit_mapped_words(words, chunk_size)
+
+    if srt_output_path:
+        def clock(seconds):
+            milliseconds = round(seconds * 1000)
+            minutes, ms = divmod(milliseconds, 60000)
+            hours, minutes = divmod(minutes, 60)
+            seconds, ms = divmod(ms, 1000)
+            return f"{hours:02d}:{minutes:02d}:{seconds:02d},{ms:03d}"
+
+        with open(srt_output_path, "w", encoding="utf-8") as subtitles:
+            for i, (start, end, text) in enumerate(sorted(cues), 1):
+                subtitles.write(f"{i}\n{clock(start)} --> {clock(end)}\n{text}\n\n")
 
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(ass_header + "\n".join(events))

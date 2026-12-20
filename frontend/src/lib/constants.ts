@@ -14,14 +14,14 @@ export const VIDEO_QUALITIES = [
   {
     id: '1080p',
     name: '1080p Full HD',
-    desc: 'Crisp 1080x1920 vertical Reels. Balanced speed & quality.',
+    desc: 'Full HD in your chosen aspect ratio. Smaller sources may be enlarged.',
     badge: 'Recommended',
     emoji: '🌟',
   },
   {
     id: '4k',
     name: '4K Ultra HD',
-    desc: 'Max source resolution up to 4K (2160x3840). Ultra-sharp detail.',
+    desc: '4K output in your chosen aspect ratio. Smaller sources will be enlarged.',
     badge: 'Ultra Quality',
     emoji: '💎',
   },
@@ -34,9 +34,9 @@ export const VIDEO_QUALITIES = [
   },
   {
     id: 'best',
-    name: 'Best Available',
-    desc: 'Original source video bitrate & framerate without limits.',
-    badge: 'Max Bitrate',
+    name: 'Match source',
+    desc: 'Re-encode at the available cropped resolution, without enlarging.',
+    badge: 'No upscale',
     emoji: '🚀',
   },
 ] as const;
@@ -73,6 +73,7 @@ export interface EditableCaption {
 }
 
 export interface EditPlanZoom {
+  trigger?: string;
   id: string;
   start: number;
   end: number;
@@ -81,6 +82,7 @@ export interface EditPlanZoom {
 }
 
 export interface EditPlanSfx {
+  trigger?: string;
   id: string;
   at: number;
   type: 'whoosh' | 'pop' | 'hit' | 'boom' | 'swoosh' | string;
@@ -88,6 +90,10 @@ export interface EditPlanSfx {
 }
 
 export interface EditPlanBroll {
+  credit?: string;
+  locked?:boolean;
+  filepath?: string;
+  duration?: number;
   id: string;
   start: number;
   end: number;
@@ -97,15 +103,45 @@ export interface EditPlanBroll {
 }
 
 export interface EditPlanTransition {
+  duration?: number;
   id: string;
   at: number;
   type: 'flash' | 'cut' | string;
 }
 
+export interface PackSetup {
+  id:string;
+  cards:boolean;
+  headline:string;
+  keyword:string;
+  handle:string;
+  reduced?:boolean;
+  assets?:string[];
+  at?:number;
+  text?:string;
+  emphasis?:boolean;
+  accent_text?:string;
+  accent_word?:string;
+  accent_position?:'lower'|'upper';
+  accent_at?:number;
+  manual_at?:boolean;
+  edited?:boolean;
+}
 export interface EditPlan {
+  design?:PackSetup;
+  framing_scenes?: {start:number;end:number;mode:'fit'|'manual'|'split'|'screen';crop_offset_x?:number;split_left_x?:number;split_right_x?:number}[];
+  locks?: Record<string,boolean>;
+  beat_count?: number;
+  selection_method?:string;
+  stock_notice?: string;
+  title_notices?: string[];
+  evidence?: {kind:string; at?:number; terms?:string[]; opening?:string; ending?:string; quote?:string; next_end?:number|null; estimated?:boolean; tags?:string[]};
+  story?: {fallback_reason?:string; provider?:string; cuts?:{start:number;end:number;text:string}[]; method?:string; hook?:string; payoff?:string; removed_lines?:number};
+  title_fx?: import('@/components/TitleStudio').Title[];
   version: number;
   vibe: string;
   layers: {
+    titles?: boolean;
     clean_audio: boolean;
     captions: boolean;
     zooms: boolean;
@@ -126,11 +162,33 @@ export interface EditPlan {
   transitions: EditPlanTransition[];
   sfx: EditPlanSfx[];
   captions: { style: string };
-  music: { preset: string; volume: number };
+  music: { preset: string; volume: number; file?: string | null };
   clean_audio: { enabled: boolean; loudnorm: boolean };
 }
 
 export interface JobParams {
+  edit_pack?:PackSetup;
+  locks?: Record<string,boolean>;
+  captions_enabled?: boolean;
+  topic?: string;
+  framing?: 'auto'|'center'|'split'|'speaker'|'manual'|'screen'|'fit';
+  crop_offset_x?: number | null;
+  glossary?: Record<string,string>;
+  local_only?: boolean;
+  aspect_ratio?: '9:16'|'4:5'|'1:1'|'16:9';
+  split_left_x?: number;
+  split_right_x?: number;
+  project_name?: string;
+  smart_edit?: boolean;
+  detect_length?: boolean;
+  story_edit?: boolean;
+  beat_sync?: boolean;
+  music_file?: string;
+  music_volume?: number;
+  template_color?: string;
+  template_chunk?: number;
+  auto_edit?: boolean;
+  title_fx?: import('@/components/TitleStudio').Title[];
   url: string;
   clip_count: number;
   min_len: number;
@@ -164,6 +222,13 @@ export interface SourceQualityResponse {
 }
 
 export interface ClipMeta {
+  output_width?: number;
+  output_height?: number;
+  aspect_ratio?: '9:16'|'4:5'|'1:1'|'16:9';
+  split_left_x?: number;
+  split_right_x?: number;
+  srt_url?: string;
+  edit_plan?: EditPlan;
   clip_id: string;
   clip_index?: number;
   title: string;
@@ -171,7 +236,7 @@ export interface ClipMeta {
   description?: string;
   hashtags?: string[];
   hook_text: string;
-  score: number;
+  score: number | null;
   reason: string;
   duration: number;
   start?: number;
@@ -197,13 +262,19 @@ export interface ClipMeta {
 }
 
 export interface ReviewCandidate {
+  aspect_ratio?: '9:16'|'4:5'|'1:1'|'16:9';
+  split_left_x?: number;
+  split_right_x?: number;
+  edit_plan?: EditPlan;
+  custom_music_path?: string;
+  srt_url?: string;
   clip_index: number;
   title: string;
   alt_titles?: string[];
   description?: string;
   hashtags?: string[];
   hook_text: string;
-  score: number;
+  score: number | null;
   reason: string;
   start: number;
   end: number;
@@ -233,6 +304,9 @@ export interface ChunkInfo {
 }
 
 export interface JobStatusResponse {
+  batch_error?: string;
+  batch_results?: {clip_index:number; status:string; error?:string}[];
+  local_only?: boolean;
   job_id: string;
   status: 'pending' | 'downloading' | 'transcribing' | 'selecting_clips' | 'awaiting_review' | 'rendering' | 're_rendering' | 'done' | 'error' | 'cancelled';
   progress: string;
@@ -259,7 +333,7 @@ export const SUBTITLE_STYLES = [
     badge: 'TOP',
     desc: 'Plus Jakarta Sans with warm gold active word highlight',
     bg: 'bg-stone-900',
-    sampleText: 'AAJ MAIN BATAUNGA',
+    sampleText: 'MY FIRST CLIENT',
     highlightColor: '#FBBF24',
     fontFamily: 'var(--font-jakarta), sans-serif',
   },
@@ -270,7 +344,7 @@ export const SUBTITLE_STYLES = [
     badge: 'PRO',
     desc: 'Montserrat ExtraBold active word pop-bounce in crisp yellow',
     bg: 'bg-stone-900',
-    sampleText: 'SABSE BADI MISTAKE',
+    sampleText: 'MY BIGGEST MISTAKE',
     highlightColor: '#FACC15',
     fontFamily: 'var(--font-montserrat), sans-serif',
   },
@@ -292,7 +366,7 @@ export const SUBTITLE_STYLES = [
     badge: 'NEW',
     desc: 'Space Grotesk word-by-word reveal for tech & startup Reels',
     bg: 'bg-stone-900',
-    sampleText: 'YE TRICK DEKHO',
+    sampleText: 'TRY THIS TRICK',
     highlightColor: '#38BDF8',
     fontFamily: 'var(--font-space), sans-serif',
   },
@@ -314,7 +388,7 @@ export const SUBTITLE_STYLES = [
     badge: '',
     desc: 'Clean dark ink pill highlight on the active spoken word',
     bg: 'bg-stone-900',
-    sampleText: 'SIMPLE HAI BHAI',
+    sampleText: 'KEEP IT SIMPLE',
     highlightColor: '#FFFFFF',
     fontFamily: 'var(--font-inter), sans-serif',
   },
@@ -336,7 +410,7 @@ export const SUBTITLE_STYLES = [
     badge: '',
     desc: 'Crisp minimal white captions for podcasts & educators',
     bg: 'bg-stone-900',
-    sampleText: 'Clean Hinglish',
+    sampleText: 'First client',
     highlightColor: '#F4F4F5',
     fontFamily: 'var(--font-jakarta), sans-serif',
   },

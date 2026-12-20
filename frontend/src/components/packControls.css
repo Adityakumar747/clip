@@ -1,0 +1,14 @@
+.pack-controls{margin:10px 0;padding:10px 13px;background:var(--low);border:1px solid var(--rule);border-radius:12px;font-size:13px}
+.pack-controls summary{cursor:pointer;font-weight:650}
+.pack-controls fieldset{display:grid;gap:10px;border:none;margin-top:12px;min-width:0}
+.pack-controls label{display:grid;gap:5px;font-weight:550}
+.pack-controls label.pack-toggle{display:flex;align-items:center;gap:8px}
+.pack-controls select,.pack-controls input:not([type=checkbox]){width:100%;min-width:0;min-height:36px;padding:7px 11px;background:var(--panel);border:1px solid var(--rule);border-radius:9px;color:var(--ink)}
+.pack-controls input[type=file]{font-size:12px}
+.pack-controls button{text-decoration:underline;text-align:left}
+.pack-controls small{font-size:12px;color:var(--quiet)}
+.creator .pack-grid article{display:flex;flex-direction:column;align-items:stretch;gap:10px}
+.creator .pack-grid .pack-launch{display:flex;justify-content:center;gap:8px;align-items:center;margin-top:auto;border:1px solid var(--edge);border-radius:10px;min-height:38px;font-size:13px;font-weight:650;background:var(--panel)}
+.creator .pack-grid :is([data-chosen=true] .pack-launch,.pack-launch:hover,.pack-launch:focus-visible){background:var(--lemon);border-color:transparent;color:#171511}
+.creator .pack-opening{display:grid;gap:6px;font-weight:600;font-size:13px;margin:12px 0}
+.creator .pack-opening input{border-radius:10px;padding:10px 12px;border:1px solid var(--edge);font-weight:450;color:var(--ink);background:var(--low);width:100%}
