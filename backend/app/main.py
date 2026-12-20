@@ -105,6 +105,8 @@ class JobCreateRequest(BaseModel):
     split_right_x: Optional[float] = Field(default=None, ge=0, le=1)
     locks: dict[str,bool] = Field(default_factory=dict, max_length=12)
     glossary: dict[str,str] = Field(default_factory=dict, max_length=300)
+    creative_director: bool = False
+    vision_provider: Literal["offline","groq","gemini","openai","anthropic"] = "offline"
     local_only: bool = False
     smart_edit: bool = False
     captions_enabled: bool = True
@@ -492,9 +494,20 @@ def serve_thumbnail(filename: str):
     return FileResponse(filepath)
 
 
+@app.get("/api/vision/providers")
+def vision_providers():
+    from app.pipeline.vision_api import configured
+    return {"providers":configured()}
+
+
 @app.post("/api/jobs")
 def submit_job(payload: JobCreateRequest):
     data = payload.model_dump()
+    if payload.vision_provider != "offline":
+        if payload.local_only or not payload.creative_director:
+            raise HTTPException(422, "Cloud vision requires Creative Director and Local only switched off.")
+        if payload.vision_provider not in vision_providers()["providers"]:
+            raise HTTPException(422,"Configure the selected vision provider on the server first.")
     if payload.local_only:
         if payload.url.strip().lower().startswith(("https://","http://")):
             raise HTTPException(422, "Local only requires a video file. Upload one or disable Local only for links.")

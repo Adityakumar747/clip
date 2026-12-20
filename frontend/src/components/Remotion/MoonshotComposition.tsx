@@ -1,5 +1,6 @@
 'use client';
 
+import vectors from './vectors.json';
 import React, { useMemo } from 'react';
 import {
   AbsoluteFill,
@@ -14,6 +15,9 @@ import {
 } from 'remotion';
 import type { Framing } from '../editorTimeline';
 import { API_BASE_URL, EditPlan, EditableCaption, CustomSubtitleStyleConfig } from '@/lib/constants';
+
+const paletteColors:Record<string,string>={cherry:'#cf2048',ocean:'#07567c',forest:'#11634e',indigo:'#4431a4',amber:'#af460b'};
+const mainInks:Record<string,string>={travel:'#154582',finance:'#35644c',career:'#4328a6'};
 
 export interface MoonshotCompositionProps {
   sourceUrl: string;
@@ -109,7 +113,12 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
   speed = 1,
 }) => {
   const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+  const design=editPlan.layers?.titles!==false?editPlan.design:undefined;
+  const { fps,durationInFrames } = useVideoConfig();
+  const now=frame/fps;
+  const cardStart=design?.at??4;
+  const card=design?.cards&&now>=cardStart&&now<cardStart+Math.min(2.6,Math.max(1.2,durationInFrames/fps*.21));
+  const portrait=editPlan.layers?.titles!==false&&editPlan.title_fx?.find(t=>t.motif&&t.start<=now&&now<t.start+t.seconds);
   const safeSpeed = Math.max(0.25, Math.min(4, speed || 1));
   const editedTimeSec = (frame / fps) * safeSpeed;
   const scene=editPlan.framing_scenes?.find(s=>s.start<=editedTimeSec&&editedTimeSec<s.end);
@@ -223,10 +232,29 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#09090b', overflow: 'hidden' }}>
+      {(card||portrait)&&<AbsoluteFill style={{background:portrait?'#fff5eb':design?.id==='lagoon'?'#06404a':'#631d13',
+        alignItems:'center',paddingTop:200,fontWeight:900,fontSize:86,color:'#fff'}}>
+        {portrait && <svg aria-hidden="true" viewBox="0 0 1080 1920" style={{position:'absolute',inset:0,width:'100%',height:'100%'}}>
+          {(Object.hasOwn(vectors,portrait.motif??'')?vectors[portrait.motif as keyof typeof vectors]:[])?.map((item,i)=>{
+            const t=now-portrait.start-item.delay;
+            if(t<0)return null;
+            const delta=1-Math.min(1,t/.34);
+            const tilt=item.angle-(item.shift?12*Math.pow(1-Math.min(1,t/.42),.6):0);
+            const main=mainInks[portrait.motif||'']||'#d51f43';
+            const fill=item.color.toLowerCase()===main&&Object.hasOwn(paletteColors,portrait.palette||'')
+              ?paletteColors[portrait.palette!]:item.color;
+            return <path key={i} d={item.d} fill={fill}
+              opacity={item.opacity*Math.min(1,t/.085,(portrait.start+portrait.seconds-now)/.12)}
+              transform={`translate(${item.x+item.shift*delta} ${item.y+Math.abs(item.shift)*delta/2}) rotate(${-tilt})`}/>;
+          })}
+        </svg>}
+        {card&&<div>{design?.headline||design?.text}</div>}
+      </AbsoluteFill>}
       {/* Layer 1 + Layer 3: Base Video Segments with Punch-In Zoom & Filter */}
       <AbsoluteFill
         style={{
-          transform: `scale(${zoomScale})`,
+          transform: card?`scale(${.5+(design?.reduced?0:.03*Math.min(1,(now-cardStart)*3))}) rotate(-2deg)`:portrait?'translateY(14%) scale(.72)':`scale(${zoomScale})`,
+          border:card?'16px solid white':undefined,overflow:'hidden',
           filter: getCssFilter(colorFilter),
         }}
       >
@@ -410,11 +438,16 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
         </AbsoluteFill>
       )}
 
-      {editPlan.layers.titles!==false && editPlan.title_fx?.map((title, index) => frame / fps >= title.start && frame / fps < title.start + title.seconds && (
+      {design&&design.emphasis!==false&&design.beats_fx?.map(cue=>now>=cue.start&&now<cue.start+1.37&&
+        <div key={cue.start} style={{position:'absolute',top:design.accent_position==='upper'?'13%':'58%',width:'100%',textAlign:'center',fontSize:100,fontWeight:900,color:'#fff',textShadow:'0 3px 8px #000'}}>{design.phrases?.[cue.source||cue.text]??cue.text}</div>)}
+      {editPlan.layers.titles!==false && editPlan.title_fx?.map((title, index) => {
+        if(now<title.start||now>=title.start+title.seconds)return null;
+        const progress=design?.reduced?1:Math.min(1,(now-title.start)*4,(title.start+title.seconds-now)*7);
+        return (
         <div key={index} style={{position: 'absolute', top: title.position + '%', width: '100%', textAlign: 'center',
           color: title.color, fontSize: title.size, fontWeight: 900, fontFamily: title.font,
-          transform: 'translateY(-50%) rotate(' + title.tilt + 'deg)', textShadow: '0 4px 12px #101010'}}>{title.text}</div>
-      ))}
+          opacity:progress,transform:`translateY(-50%) rotate(${title.tilt||0}deg) scale(${.82+.18*progress})`, textShadow: title.motif?'none':'0 4px 12px #101010'}}>{title.text}</div>
+      )})}
     </AbsoluteFill>
   );
 };

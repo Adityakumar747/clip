@@ -11,39 +11,58 @@ Open [ClipStudio](http://127.0.0.1:3000). Import assets from Create or **Build a
 
 ## Connect one client
 
+MCP lets a compatible assistant operate ClipStudio tools. The assistant chooses its own chat model. The bridge's `start_edit` always creates a Local only job, so it cannot select a cloud vision provider. To use an image API for a project, choose the provider in the ClipStudio interface. Keep provider keys on the server and out of the snippets below.
+
+The Windows examples launch the Python bridge over standard input and output. Check that the Python executable and script are accessible from the client. If the client cannot see the Y drive, substitute its accessible absolute paths. Run only the example for your client. These examples start in read-only mode.
+
+### Codex
+
+Use the user configuration at `~/.codex/config.toml` or the CLI.
+
 For [Codex](https://developers.openai.com/codex/mcp/), add this block to the client's MCP configuration or use the command below. Use one method to avoid duplicate registration.
 
 ```toml
 [mcp_servers.clipstudio]
 command = "Y:/clipping/backend/venv/Scripts/python.exe"
-args = ["-B", "Y:/clipping/backend/clipstudio_mcp.py", "--port", "8000"]
+args = ["-B", "Y:/clipping/backend/clipstudio_mcp.py", "--port", "8000", "--read-only"]
 tool_timeout_sec = 1800
 ```
 
 ```powershell
-codex mcp add clipstudio -- Y:/clipping/backend/venv/Scripts/python.exe -B Y:/clipping/backend/clipstudio_mcp.py --port 8000
+codex mcp add clipstudio -- Y:/clipping/backend/venv/Scripts/python.exe -B Y:/clipping/backend/clipstudio_mcp.py --port 8000 --read-only
 ```
+
+### Claude Code
 
 For [Claude Code](https://code.claude.com/docs/en/mcp), run this from the project directory for a local entry.
 
 ```powershell
-claude mcp add --transport stdio --scope local clipstudio -- Y:/clipping/backend/venv/Scripts/python.exe -B Y:/clipping/backend/clipstudio_mcp.py --port 8000
+claude mcp add --transport stdio --scope local clipstudio -- Y:/clipping/backend/venv/Scripts/python.exe -B Y:/clipping/backend/clipstudio_mcp.py --port 8000 --read-only
 ```
 
-For [Antigravity](https://antigravity.google/docs/mcp/) or a desktop client that accepts an MCP JSON configuration, merge this server into its existing `mcpServers` object. Preserve other servers and settings.
+### Claude Desktop and Antigravity
+
+- In [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers), open Settings → Developer → Edit Config. On Windows the file is `%APPDATA%\Claude\claude_desktop_config.json`. Restart Claude Desktop after saving.
+- In [Antigravity](https://antigravity.google/docs/mcp/), use **Copy Config File Path** in MCP Servers to find the active configuration. The documented global path is `~/.gemini/config/mcp_config.json`. Restart the server in MCP Servers after saving.
+
+For either app, merge the clipstudio entry into the existing `mcpServers` object. Preserve other servers and settings.
 
 ```json
 {
   "mcpServers": {
     "clipstudio": {
       "command": "Y:/clipping/backend/venv/Scripts/python.exe",
-      "args": ["-B", "Y:/clipping/backend/clipstudio_mcp.py", "--port", "8000"]
+      "args": ["-B", "Y:/clipping/backend/clipstudio_mcp.py", "--port", "8000", "--read-only"]
     }
   }
 }
 ```
 
-Append `--read-only` to the arguments to expose only GET tools. Reopen the client and check its MCP list. Client support and approval settings vary. The local integration test uses a real stdio process and a loopback editor. Individual desktop apps and accounts have not been configured.
+### Check the connection
+
+Start with “Use ClipStudio to list templates only.” A successful response confirms both the bridge and the running editor. To enable timeline edits, remove the final `--read-only` argument in your client configuration and restart the bridge. Keep the rest of the command unchanged. A client may send even read-only results to its own provider. Only approve `get_frame` for images you intend to share.
+
+Run `./backend/venv/Scripts/python.exe -B backend/test_mcp_handshake.py` from the repository to check the local process independently. It tests initialization and tool discovery in both modes without contacting an editor or API. Client support and approval settings vary. Individual desktop apps and accounts have not been configured.
 
 ## First session
 

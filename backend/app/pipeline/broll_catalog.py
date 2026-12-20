@@ -15,8 +15,11 @@ router = APIRouter(prefix="/api/broll-catalog", tags=["B-roll"])
 _PATTERN = r"^[0-9a-f]{32}\.mp4$"
 
 
-class CatalogEntry(BaseModel):
+class ClipRef(BaseModel):
     filename: str = Field(pattern=_PATTERN)
+
+
+class CatalogEntry(ClipRef):
     tags: str = Field(min_length=1, max_length=260)
     credit: str = Field(min_length=1, max_length=200)
 
@@ -46,25 +49,50 @@ def library():
                 continue
             duration = float(item["duration"])
             if 0 < duration <= 181:
-                items.append({**saved.model_dump(), "duration": duration,
+                visual = item.get("visual")
+                metrics = visual if isinstance(visual,dict) else {}
+                items.append({**saved.model_dump(), "duration": duration, "visual": metrics,
                               "filepath": str(clip), "url": "/api/broll/"+file.stem})
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return items
 
 
-@router.post("")
-def save(entry: CatalogEntry):
+def _check_clip(entry):
     from app.pipeline.render import probe_media_info
     clip = _clip(entry.filename)
     if not clip.is_file() or clip.is_symlink():
         raise HTTPException(404, "Import a cutaway first.")
-    if not entry.credit.strip() or not any(c.isalnum() for c in entry.tags):
-        raise HTTPException(422, "Add descriptive keywords and the source or usage rights.")
     duration = float(probe_media_info(str(clip)).get("duration") or 0)
     if not 0 < duration <= 181:
         raise HTTPException(422, "Choose a readable cutaway of up to three minutes.")
-    record = {**entry.model_dump(), "duration": duration}
+    return clip, duration
+
+
+def _visual(clip):
+    from app.pipeline.visual_stock import inspect_clip
+    import cv2
+    try:
+        return inspect_clip(clip)
+    except (ValueError, OSError, cv2.error):
+        return {}
+
+
+@router.post("/analyze")
+def analyze(entry: ClipRef):
+    clip, _ = _check_clip(entry)
+    data = _visual(clip)
+    if not data:
+        raise HTTPException(422, "Could not analyze the opening frames. Add tags manually.")
+    return data
+
+
+@router.post("")
+def save(entry: CatalogEntry):
+    clip,duration = _check_clip(entry)
+    if not entry.credit.strip() or not any(c.isalnum() for c in entry.tags):
+        raise HTTPException(422, "Add descriptive keywords and the source or usage rights.")
+    record = {**entry.model_dump(), "duration": duration, "visual": _visual(clip)}
     folder = _records()
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=folder, mode="w", encoding="utf-8", delete=False) as f:

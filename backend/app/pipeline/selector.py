@@ -410,8 +410,12 @@ def select_clips_with_ai(
         return visual()
 
     if is_local() or provider == "local" or not (settings.GEMINI_API_KEY or settings.GROQ_API_KEY):
-        selected = fallback_rule_based_selection(transcript_data, requested_count, min_len, max_len, topic)
+        from app.pipeline import local_llm
+        pool = max(requested_count, min(requested_count * 3, 16)) if local_llm.configured() else requested_count
+        selected = fallback_rule_based_selection(transcript_data, pool, min_len, max_len, topic)
         selected = [c for c in selected if c["score"] >= min_score_threshold]
+        if local_llm.configured():
+            selected = local_llm.rerank(selected, topic)[:requested_count]
         if selected:
             selected[0]["is_master_reel"] = True
         elif topic.strip() or len(segments)<3:

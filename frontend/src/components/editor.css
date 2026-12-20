@@ -23,7 +23,7 @@
 .cs-hook{font-size:13px;color:var(--e-muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .cs-score{background:color-mix(in srgb,var(--e-accent) 15%,var(--e-panel));padding:4px 7px;font-size:11px;font-weight:700;border-radius:6px;width:fit-content}
 .cs-screen{position:sticky;top:12px;align-content:start}
-.cs-screen video{width:100%;height:clamp(230px,44vh,500px);border-radius:12px;background:#101012;object-fit:contain}
+.cs-screen>video{width:100%;height:clamp(230px,44vh,500px);border-radius:12px;background:#101012;object-fit:contain}
 .cs-range{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .cs-range label,.cs-effects label{display:grid;gap:6px;font-size:12px;min-width:0}
 .cs-range button{font-size:11px;display:flex;align-items:center;gap:6px;font-weight:650}
@@ -75,3 +75,16 @@
   .cs-dialog .cs-edit-grid>div:nth-child(2)>div:first-child button{padding-inline:6px}
   .cs-shotlist article{scroll-margin-top:10px}
 }
+
+.cs-beats{min-width:0;display:grid;gap:8px}
+.cs-beats ol{display:flex;gap:8px;overflow-x:auto;padding:3px 3px 9px;scroll-snap-type:x proximity}
+.cs-beats li{flex:0 0 min(210px,86%);scroll-snap-align:start}
+.cs-beats button{display:grid;grid-template-columns:1fr auto;align-content:start;gap:6px;text-align:left;background:var(--e-bg);color:var(--e-ink);border:1px solid var(--e-rule);border-radius:12px;font-size:13px;line-height:1.45;padding:10px;width:100%;height:100%;cursor:pointer}
+.cs-beats button:hover,.cs-beats button:focus-visible{border-color:var(--e-ink)}
+.cs-beats strong{text-transform:capitalize}
+.cs-beats strong::before{content:'';display:inline-block;width:8px;height:8px;background:var(--e-accent);border-radius:50%;margin-right:7px}
+.cs-beats button span:last-child{grid-column:1/-1;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+
+.cs-live-title{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;padding:10px 0}
+.cs-live-title input{min-width:0;background:transparent;border:1px solid var(--cs-border,#7776);border-radius:8px;padding:6px 10px}
+.cs-live-title input[type=range]{grid-column:1/-1;width:100%;padding:0;accent-color:#ffcf48}

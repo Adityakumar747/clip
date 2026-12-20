@@ -30,7 +30,7 @@ export function packDesign(pack:EditPack, lowMotion:boolean) {
 }
 
 const base='/pack-previews/';
-const groups=['All',...new Set(packs.map(pack=>pack.group))];
+const groups=['All','New',...new Set(packs.map(pack=>pack.group))];
 const modes:Record<string,string>={auto:'Face tracking',screen:'Screen + speaker',speaker:'Active speaker',center:'Center frame'};
 
 export default function FullEditPacks({active,apply,lowMotion,setLowMotion,locks,launch,action,ready}:{
@@ -45,6 +45,7 @@ export default function FullEditPacks({active,apply,lowMotion,setLowMotion,locks
 }){
   const [playing,play]=useState('');
   const [group,setGroup]=useState('All');
+  const [search,setSearch]=useState('');
   const [reduced,reduce]=useState(true);
   const modal=useRef<HTMLDialogElement>(null);
   const [detail,show]=useState<EditPack>();
@@ -56,7 +57,9 @@ export default function FullEditPacks({active,apply,lowMotion,setLowMotion,locks
     match.addEventListener('change',sync);
     return ()=>match.removeEventListener('change',sync);
   },[]);
-  const matches=packs.filter(p=>group==='All'||p.group===group);
+  const matches=packs.filter(p=>(group==='All'||(group==='New'?!!p.paper:p.group===group))&&
+    [p.name,p.group,p.description].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
+    .sort((a,b)=>Number(b.group==='Cinema')-Number(a.group==='Cinema')||Number(!!b.paper)-Number(!!a.paper));
   const details=detail?[
     ['Titles', detail.layers.length+(detail.layers.length===1?' opener':' timed titles')],
     ['Captions',SUBTITLE_STYLES.find(s=>s.id===detail.caption)?.name??detail.caption],
@@ -70,11 +73,17 @@ export default function FullEditPacks({active,apply,lowMotion,setLowMotion,locks
       <label className="review-switch"><input type="checkbox" checked={lowMotion}
         onChange={e=>setLowMotion(e.target.checked)}/>Reduced motion</label>
     </div>
-    <p className="pack-note">Select a cover to customize it, or start an edit below. Play any example with sound.
+    <div className="pack-search">
+      <input type="search" aria-label="Search edit packs" placeholder="Search styles, effects or subjects"
+        value={search} onChange={e=>setSearch(e.target.value)}/>
+      <span role="status">{matches.length} {matches.length===1?'pack':'packs'}</span>
+    </div>
+    {!matches.length&&<button type="button" className="inline-link" onClick={()=>{setSearch('');setGroup('All');}}>Show all packs</button>}
+    <p className="pack-note">Select a cover to customize, or start an edit with the button below it.
       {lowMotion?' Unlocked motion and sound effects are reduced.':''}
       {locked?' '+locked+' locked '+(locked===1?'layer stays':'layers stay')+' unchanged.':''}</p>
     <div className="template-grid pack-grid">
-      {matches.map((pack,i)=>{
+      {matches.map(pack=>{
         const current=active===pack.name;
         const live=!reduced&&!lowMotion&&!detail&&playing===pack.id;
         const path=base+pack.id;
@@ -86,7 +95,7 @@ export default function FullEditPacks({active,apply,lowMotion,setLowMotion,locks
               <video key={live?'motion':'poster'} aria-hidden muted playsInline loop autoPlay={live} preload="none"
                 poster={path+'.webp?v=3'} src={live?path+'.mp4?v=3':undefined}/>
               {current&&<span className="selected-icon"><Check size={15}/></span>}
-              {group==='All'&&i<4&&!current&&<span className="pack-badge">New</span>}
+              {group==='All'&&!!pack.paper&&!current&&<span className="pack-badge">New</span>}
               <span className="card-kicker"><Layers size={11}/>{pack.group}</span>
             </span>
             <span className="template-name">{pack.name}</span>
@@ -109,7 +118,7 @@ export default function FullEditPacks({active,apply,lowMotion,setLowMotion,locks
           <div>
             <p>{detail.description}</p>
             <dl>{details.map(([k,v])=><div className="create-spread" key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-            <p className="pack-note">Stock footage, sample titles and synthetic narration. Your words, framing and matched cutaways will vary.</p>
+            <p className="pack-note">{detail.paper?'Motion study with sample text. Captions, music and cutaways are added during editing.':'Sample footage and titles. Your words, framing and cutaways will vary.'} Synthetic narration.</p>
             <button className="studio-button primary" type="button" disabled={!ready} onClick={()=>{modal.current?.close();launch(detail);}}>{action} <ArrowRight size={15}/></button>
           </div>
         </div>

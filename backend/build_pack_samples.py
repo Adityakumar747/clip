@@ -23,7 +23,8 @@ HEADINGS={'sky':'Portraits','crimson':'On location','comment':'LIGHT','evergreen
 
 def generate(name, folder):
     p,layers=design(name)
-    cards=name in ('sky','crimson','comment','evergreen','proof','story')
+    cards=p['cards']
+    HEADINGS.setdefault(name,p['layers'][0]['text'].title())
     layers[0].update(auto_text=False,text=HEADINGS[name])
     spec=dict(id=name,headline=HEADINGS[name],cards=cards,keyword='LIGHT' if name=='comment' else '')
     request=JobCreateRequest(url='demo:creator',edit_pack=spec,smart_edit=True,story_edit=True,

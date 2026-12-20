@@ -25,6 +25,23 @@ function SaveShot({shot, onSave}: {shot:EditPlanBroll; onSave:(item:StockShot) =
   const [status, setStatus] = useState('');
   const filename = shot.url?.split('/').pop();
   if (!filename || !/^[0-9a-f]{32}\.mp4$/.test(filename)) return null;
+  const busy = status==='Saving…' || status==='Analyzing opening frames…';
+  async function suggest() {
+    setStatus('Analyzing opening frames…');
+    try {
+      const res = await fetch(catalog+'/analyze', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({filename})});
+      if (!res.ok) throw Error('Could not analyze this shot. Enter keywords manually.');
+      const result: {tags:string; objects:Record<string,number>} = await res.json();
+      setTags(current => {
+        const existing = !shot.credit && current === shot.query?.replace(/\.[^.]+$/, '') ? '' : current;
+        const parts = new Set([...existing.split(','),...result.tags.split(',')].map(v=>v.trim()).filter(Boolean));
+        return Array.from(parts).join(', ').slice(0,260);
+      });
+      setStatus(Object.keys(result.objects).length ? 'Review suggested keywords before saving.' :
+        'No object identified. Add the main subject before saving.');
+    } catch (err) { setStatus(err instanceof Error ? err.message : 'Could not analyze.'); }
+  }
   async function save() {
     setStatus('Saving…');
     try {
@@ -38,13 +55,14 @@ function SaveShot({shot, onSave}: {shot:EditPlanBroll; onSave:(item:StockShot) =
   return <details>
     <summary className="cursor-pointer">Reuse in future edits</summary>
     <p className="cs-note">Saving lets future projects on this computer match the footage to speech. Only add media you can reuse.</p>
+    <button type="button" className="cs-btn" disabled={busy} onClick={suggest}>Suggest tags locally</button>
     <label>Keywords
       <input maxLength={260} placeholder="fitness, workout, gym" value={tags} onChange={e=>setTags(e.target.value)}/>
     </label>
     <label>Source or usage rights
       <input maxLength={200} placeholder="e.g. My studio footage" value={credit} onChange={e=>setCredit(e.target.value)}/>
     </label>
-    <button type="button" className="cs-btn" disabled={!credit.trim() || !tags.trim() || status==='Saving…'} onClick={save}>Save to library</button>
+    <button type="button" className="cs-btn" disabled={!credit.trim() || !tags.trim() || busy} onClick={save}>Save to library</button>
     {status && <p role="status" className="cs-note">{status}</p>}
   </details>;
 }

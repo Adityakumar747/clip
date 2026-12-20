@@ -90,7 +90,9 @@ def place_cutaways(events, titles, length, speed):
             start = min(max(a,wanted),b-dur)
             options.append((abs(start-wanted),start,dur))
         if options:
-            _, at, dur = min(options)
+            distance, at, dur = min(options)
+            if event.get("role") and distance > (3.1 if event["role"]=="hook" else 1.85)*speed:
+                continue
             result.append({**event, "start":round(at,3),"end":round(at+dur,3)})
             blocked.append((at-.35,at+dur+.35))
     return result
@@ -237,10 +239,12 @@ def build_edit_plan(
 
     # Layer 4: AI B-Roll Cutaways (Pexels Free Video API)
     broll_events: List[Dict[str, Any]] = []
+    from app.pipeline.story_beats import beats
     if b_mode != "off":
+        timeline = beats(transcript_segments or [],base_keeps) if speech_driven else None
         max_b = 3 if b_mode == "frequent" else 2
         from app.pipeline.broll import local_queries
-        queries = local_queries(transcript_segments,clip_start,clip_end,max_b)
+        queries = local_queries(transcript_segments,clip_start,clip_end,max_b,timeline)
         if len(queries)<max_b:
             try:
                 queries += extract_broll_queries(transcript_segments,clip_start,clip_end,max_queries=max_b-len(queries))
@@ -248,7 +252,7 @@ def build_edit_plan(
                 logger.warning("Invalid B-roll timings from provider. Using local matches only.")
         from app.pipeline.captions import map_source_time_to_edited
         for idx, q in enumerate(queries):
-            mapped = map_source_time_to_edited(clip_start + float(q.get("at",3)), base_keeps)
+            mapped = q["edited"] if "edited" in q else map_source_time_to_edited(clip_start + float(q.get("at",3)), base_keeps)
             if mapped is None:
                 continue
             fetched = q.get("local") or fetch_pexels_broll_clip(q["query"])
@@ -263,6 +267,7 @@ def build_edit_plan(
                     "end": b_end,
                     "layout": q.get("layout", "card"),
                     "query": q["query"],
+                    "role": q.get("role","cutaway"),
                     "credit": fetched.get("credit") or "Pexels · "+q["query"],
                     "duration": fetched.get("duration"),
                     "url": fetched["url"],

@@ -31,7 +31,7 @@ def restyle(item,segments,pack_id):
         from app.pipeline.pack_motion import Pack, plan_pack
         base=plan.get("design") or {}
         spec=Pack.model_validate(dict(base,id=pack_id,at=None,
-             cards=pack_id in ("sky","crimson","comment","evergreen","proof","story")))
+             cards=pack["cards"]))
         plan["design"]=plan_pack(spec,segments,item["keep_segments"],item["speed"])
         preserved=[t for t in plan.get("title_fx",[]) if not t.get("auto_text")]
         if preserved:

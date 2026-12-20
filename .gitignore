@@ -31,6 +31,8 @@ frontend/tsconfig.tsbuildinfo
 video-projects/**/media/
 video-projects/**/renders/
 video-projects/**/qa/
+video-projects/story-lab/assembly/
+video-projects/story-lab/collection.jpg
 *.part
 *.mp4
 !backend/assets/demo/creator.mp4
@@ -40,6 +42,7 @@ backend/assets/demo/edit/
 !frontend/public/looks/*.mp4
 !frontend/public/pack-previews/*.mp4
 !frontend/public/creator-showcase.mp4
+!backend/assets/broll/*_illustration.mp4
 !backend/assets/broll/typing_keyboard_coding_laptop.mp4
 !backend/assets/broll/camera_photography_photo_lens.mp4
 !backend/assets/broll/sunset_sun_sunlight_evening.mp4
@@ -47,6 +50,7 @@ backend/assets/demo/edit/
 !backend/assets/broll/motorcycle_road_bike_motorbike.mp4
 !backend/assets/demo/modern-templates.mp4
 backend/models/rvm.onnx
+backend/models/whisper-turbo/
 *.mov
 *.mkv
 *.webm

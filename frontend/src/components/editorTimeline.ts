@@ -3,13 +3,27 @@ import type { EditPlan } from '@/lib/constants';
 type Span = [number, number];
 export type Framing = 'auto' | 'center' | 'manual' | 'speaker' | 'split' | 'fit' | 'screen';
 
+// The start of a beat at a cut belongs to the next retained shot.
+export function sourceAt(seconds: number, segments: Span[]) {
+  let left = Math.max(0, seconds);
+  for (const [start, end] of segments) {
+    if (left < end - start - .00001) return start + left;
+    left = Math.max(0, left - (end - start));
+  }
+  return segments.at(-1)?.[1] ?? 0;
+}
+
 // Effect times refer to the joined, 1x clip. Carry them through source time
 // when an earlier passage is shortened, split or removed.
 export function rebasePlan(plan: EditPlan, segments: Span[], originalSpeed=1, speed=originalSpeed): EditPlan {
   const before = plan.keep_segments;
-  if (!before?.length || (speed===originalSpeed&&before.length === segments.length &&
-      before.every(([s, e], i) => s === segments[i][0] && e === segments[i][1]))) {
-    return {...plan, keep_segments: segments};
+  const unchanged = before?.length === segments.length &&
+    before.every(([s, e], i) => s === segments[i][0] && e === segments[i][1]);
+  // A manually shortened sentence can change its meaning. Discard the old analysis.
+  const trimmedDirector = plan.creative_director ? {status:'timeline edited',scenes:[]} : undefined;
+  const story = !unchanged && plan.story?.beats ? {...plan.story, beats: undefined} : plan.story;
+  if (!before?.length || (speed === originalSpeed && unchanged)) {
+    return {...plan, creative_director:unchanged?plan.creative_director:trimmedDirector, story, keep_segments: segments};
   }
   function source(time: number, rightEdge = false) {
     let left = Math.max(0, time);
@@ -46,7 +60,7 @@ export function rebasePlan(plan: EditPlan, segments: Span[], originalSpeed=1, sp
     return [{...title,start:+start.toFixed(4),seconds:Math.min(8,Math.max(1,+(end-start).toFixed(4)))}];
   });
   return {
-    ...plan, keep_segments: segments,
+    ...plan, creative_director:trimmedDirector, story, keep_segments: segments,
     ...(title_fx?{title_fx}:{}),
     ...(plan.framing_scenes?{framing_scenes:plan.framing_scenes.flatMap(interval)}:{}),
     zooms: (plan.zooms || []).flatMap(interval),

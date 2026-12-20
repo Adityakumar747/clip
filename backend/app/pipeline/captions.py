@@ -222,16 +222,16 @@ STYLE_PRESETS = {
     },
     "clean_creator": {
         "font": "Poppins Black",
-        "fontsize": 80,
+        "fontsize": 94,
         "primary_color": "&H00FFFFFF",
         "secondary_color": "&H00D4D4D8",
         "outline_color": "&H00111111",
         "back_color": "&H66000000",
         "bold": 0,
         "alignment": 2,
-        "margin_v": 170,
+        "margin_v": 315,
         "border_style": 1,
-        "outline": 3,
+        "outline": 4,
         "shadow": 2,
         "chunk_size": 4,
         "anim_mode": "karaoke",
@@ -466,6 +466,18 @@ def _resolve_caption_words(cap: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
 
 
+def caption_groups(mapped, size):
+    """Keep a rushed final syllable with the preceding phrase rather than flashing it."""
+    for i in range(0,len(mapped),size):
+        chunk=mapped[i:i+size]
+        if size>=2 and len(mapped)==i+size+1:
+            a,b,word=mapped[-1]
+            if b-a<.29 and a-chunk[-1][1]<.15 and len(word)<=9:
+                yield chunk+[mapped[-1]]
+                return
+        yield chunk
+
+
 def generate_ass_subtitles(
     segments: list,
     clip_start: float,
@@ -494,6 +506,9 @@ def generate_ass_subtitles(
     total_raw_dur = sum(e - s for s, e in norm_segments)
 
     preset = _build_ass_style_config(style_key, custom_style)
+    if not (custom_style or {}).get("font_family") and any(
+            any("ँ"<=c<="ॿ" for c in s.get("text","")) for s in (custom_captions or segments)):
+        preset.update(font="Noto Sans Devanagari",bold=-1,fontsize=max(84,preset["fontsize"]))
     border_style = preset.get("border_style", 1)
     outline = preset.get("outline", 4)
     shadow = preset.get("shadow", 0)
@@ -564,8 +579,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if not mapped_words:
             return
 
-        for i in range(0, len(mapped_words), group_size):
-            chunk = mapped_words[i:i + group_size]
+        entries=[(w["start"]/speed,w["end"]/speed,w["word"]) for w in mapped_words]
+        offset=0
+        for group in caption_groups(entries,group_size):
+            chunk=mapped_words[offset:offset+len(group)]
+            offset+=len(group)
             c_start = max(0.0, chunk[0]["start"] / speed)
             c_end = chunk[-1]["end"] / speed
             if c_end <= c_start:

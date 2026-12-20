@@ -214,6 +214,9 @@
 .creator .gallery-switcher{margin-bottom:18px;flex-wrap:wrap}
 .creator .gallery-switcher .mode-switch{background:var(--low);width:min(100%,328px)}
 .creator .gallery-switcher .mode-switch span{font-size:11px;padding:2px 6px;background:color-mix(in srgb,currentColor 12%,transparent);border-radius:6px;font-variant-numeric:tabular-nums}
+.creator .pack-search{display:flex;align-items:center;gap:12px;margin-top:16px}
+.creator .pack-search input{min-width:0;flex:1;background:var(--low);border:1px solid var(--rule);padding:10px 14px;border-radius:12px;color:inherit;font:inherit}
+.creator .pack-search span{font-size:13px;font-weight:600;color:var(--quiet)}
 .creator .pack-options{display:flex;align-items:center;gap:14px}
 .creator .pack-options .categories{flex-wrap:wrap;overflow:visible}
 .creator .pack-options .review-switch{flex:none}

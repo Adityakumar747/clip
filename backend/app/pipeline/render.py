@@ -205,7 +205,18 @@ def _apply_broll_overlays(
 
         b_label = f"[b{idx}]"
         out_label = f"[v{idx}]"
-        if layout == "fullscreen":
+        info = probe_media_info(str(ev["filepath"])) if layout=="fullscreen" and ev.get("role") else {}
+        if (info.get("width") or 0) > (info.get("height") or 0) and scale_h>scale_w:
+            # Preserve both edges of landscape diagrams in portrait exports.
+            filter_parts.extend([
+                f"[{in_idx}:v]setpts=PTS-STARTPTS+{bs}/TB,split=2[bg{idx}][fg{idx}]",
+                f"[bg{idx}]scale={scale_w}:{scale_h}:force_original_aspect_ratio=increase,"
+                f"crop={scale_w}:{scale_h},gblur=sigma=35,eq=brightness=-0.17[blur{idx}]",
+                f"[fg{idx}]scale={scale_w}:-2,setsar=1[fit{idx}]",
+                f"[blur{idx}][fit{idx}]overlay=0:(H-h)/2:shortest=1{b_label}",
+                f"{cur_label}{b_label}overlay=0:0:enable='between(t,{bs},{be})':eof_action=pass{out_label}"
+            ])
+        elif layout == "fullscreen":
             filter_parts.append(
                 f"[{in_idx}:v]scale={scale_w}:{scale_h}:force_original_aspect_ratio=increase,"
                 f"crop={scale_w}:{scale_h},setpts=PTS-STARTPTS+{bs}/TB{b_label}"
@@ -287,6 +298,7 @@ def render_clip(
     edit_plan: Optional[dict] = None,
     voice_path: Optional[str] = None,
     photo_ranges: Optional[List[List[float]]] = None,
+    base_cache=None,
 ) -> str:
     """
     Renders clip using ffmpeg:
@@ -306,7 +318,7 @@ def render_clip(
     plan = edit_plan or {}
     plan_layers = plan.get("layers") or {}
     design = plan.get("design") if plan_layers.get("titles", True) else None
-    if design and any(design.get(k) for k in ("cards", "keyword", "handle", "accent_word")):
+    if design and any(design.get(k) for k in ("cards", "keyword", "handle", "accent_word", "beats_fx")):
         design = dict(design, _source_ranges=photo_ranges or norm_segments)
     else:
         design = None
@@ -493,7 +505,8 @@ def render_clip(
         f"Running ffmpeg render command (speed={speed_val}x, quality={scale_w}x{scale_h}, "
         f"preset={encoder_preset}, crf={crf}) for {temp_render_path}"
     )
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    from app.pipeline.base_cache import encode_base
+    result = encode_base(cmd, source_video_path, base_cache if not captions_enabled or has_active_broll else None)
 
     if result.returncode != 0:
         logger.error(f"FFmpeg render error:\n{result.stderr}")

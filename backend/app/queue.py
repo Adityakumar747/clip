@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from app.pipeline.downloader import download_video, cleanup_stale_source_downloads, _looks_like_complete_media_file
 from app.pipeline.transcriber import (
-    transcribe_audio,
+    transcribe_audio, upload_hint,
     extract_audio_waveform_and_silences,
     extract_audio_energy_peaks,
 )
@@ -402,6 +402,11 @@ def _prepare_candidate(job, candidate, clip_idx):
     if automatic and params.get("title_fx") and "title_fx" not in c_edit_plan:
         c_edit_plan["title_fx"] = title_layers(params["title_fx"],transcript["segments"],c_keep,c_speed,
                                                  notices=c_edit_plan.setdefault("title_notices", []))
+        design=c_edit_plan.get("design") or {}
+        if design.get("id") in ("lagoon","saffron") and design.get("opening") and params["title_fx"][0].get("auto_text"):
+            c_edit_plan["title_fx"]=[dict(params["title_fx"][0],text=design["opening"].upper(),start=0),
+                                     *[t for t in c_edit_plan["title_fx"] if t["start"]>=1.8 and t.get("text")!=design["opening"].upper()]][:5]
+            c_edit_plan["title_notices"]=[n for n in c_edit_plan.get("title_notices",[]) if not n.startswith("Title 1 ")]
         if params.get("edit_pack") and not c_edit_plan["title_fx"] and not any(
                 a<float(s["end"]) and b>float(s["start"]) for a,b in c_keep for s in transcript["segments"]):
             first=params["title_fx"][0]
@@ -424,12 +429,23 @@ def _prepare_candidate(job, candidate, clip_idx):
         candidate["title"] = c_edit_plan["story"]["hook"][:200]
         candidate["description"] = c_edit_plan["story"]["payoff"]
 
-    if automatic and c_edit_plan.get("title_fx") and c_edit_plan.get("broll"):
+    if params.get("story_edit"):
+        from app.pipeline.story_beats import beats, orchestrate
+        arc = c_edit_plan.setdefault("story", {})
+        arc["beats"] = [vars(b) for b in beats(transcript["segments"],c_keep)]
+        if automatic and arc["beats"]:
+            orchestrate(c_edit_plan,sum(b-a for a,b in c_keep),c_speed)
+    elif automatic and c_edit_plan.get("title_fx") and c_edit_plan.get("broll"):
         from app.pipeline.director import place_cutaways
         c_edit_plan["broll"] = place_cutaways(c_edit_plan["broll"],c_edit_plan["title_fx"],
                                                 sum(b-a for a,b in c_keep),c_speed)
+    if automatic and params.get("creative_director"):
+        from app.pipeline.creative import apply_direction
+        c_edit_plan = apply_direction(c_edit_plan, transcript["segments"], c_keep, c_speed,
+                                      params.get("local_only", False), source=source_path,
+                                      vision_provider=params.get("vision_provider","offline"))
     if params.get("smart_edit") and params.get("broll_intensity","off")!="off" and not c_edit_plan.get("broll"):
-        c_edit_plan["stock_notice"] = "No matching cutaway. Kept original footage." if settings.PEXELS_API_KEY else "No local match. Add a Pexels key for more stock footage."
+        c_edit_plan["stock_notice"] = "No matching cutaway. Kept original footage." if settings.PEXELS_API_KEY else "No cutaway placed. Tag matching footage in your local B-roll library or keep the original shot."
 
     c_edit_plan["keep_segments"] = c_keep_lists
     for ev in c_edit_plan.get("broll") or []:
@@ -440,7 +456,7 @@ def _prepare_candidate(job, candidate, clip_idx):
     if isinstance(c_edit_plan.get("music"), dict):
         c_edit_plan["music"].update(preset=c_music, volume=c_music_vol)
     raw_dur = sum(e - s for s, e in c_keep)
-    return {
+    clip = {
         "clip_id": clip_id,
         "clip_index": clip_idx,
         "title": candidate.get("title", f"Clip {clip_idx}"),
@@ -474,6 +490,9 @@ def _prepare_candidate(job, candidate, clip_idx):
         "custom_music_path": c_custom_music,
         "enabled": candidate.get("enabled", True),
     }
+    from app.pipeline.preflight import preflight
+    clip["preflight"] = preflight(clip, transcript["segments"])
+    return clip
 
 
 def _layout_for(source, clip, transcript):
@@ -506,6 +525,9 @@ def _encode(source, clip, layout, output, ass, voice_path=None):
         end_card_thumbnail=clip.get("end_card_thumbnail"), end_card_duration=clip.get("end_card_duration", 5),
         edit_plan=clip["edit_plan"], voice_path=str(voice_path) if voice_path else None,
         photo_ranges=clip.get("_photo_ranges"),
+        base_cache=(Path(output).parent.parent / ".director-cache"
+                    if clip["edit_plan"].get("creative_director") and Path(output).parent.name.startswith("render-")
+                    else None),
     )
 
 
@@ -549,6 +571,24 @@ def _render_candidate(job, candidate, idx):
         info = probe_media_info(str(rendered))
         if not info.get("width") or not srt.exists():
             raise ValueError("The rendered video or subtitle file is incomplete.")
+        if clip["edit_plan"].get("creative_director") is not None:
+            from app.pipeline.director_review import review_and_repair
+            try:
+                quality = review_and_repair(str(rendered),dict(clip["edit_plan"],expected_duration=clip["duration"]))
+                if quality["status"] == "review":
+                    from app.pipeline.director_retry import retry_cutaway
+                    quality = retry_cutaway(rendered,clip,quality,
+                        lambda trial,dest: _encode(source,trial,reframe,dest,ass))
+                if quality.get("repairs"):
+                    from app.pipeline.preflight import preflight
+                    clip["preflight"] = preflight(clip,job["_transcript"]["segments"])
+                    info = probe_media_info(str(rendered))
+            except Exception:
+                logger.exception("Could not inspect rendered media")
+                quality = dict(status="unavailable",metrics={},issues=[])
+            clip["edit_plan"]["creative_director"]["quality"] = quality
+            clip["preflight"]["issues"].extend(quality["issues"])
+            _check_job(job_id)
         if output.is_file():
             from app.studio import archive_clip
             archive_clip(job_id, idx)
@@ -667,7 +707,7 @@ def process_job_pipeline(job_id: str):
                     source_path,
                     language=params.get("language", "auto"),
                     cancel_check=_check_cancelled,
-                    caption_prompt=params.get("caption_prompt", ""),
+                    caption_prompt=upload_hint(params["url"], params.get("language"), params.get("caption_prompt", "")),
                 )
             if params.get("glossary"):
                 from app.pipeline.transcriber import apply_glossary
@@ -720,6 +760,10 @@ def process_job_pipeline(job_id: str):
                 "start": 0.0, "end": duration, "title": "Auto Edit",
                 "score": None, "hook_text": "", "reason": "Full source edit",
             }]
+            from app.storyboard import rendered_story
+            if rendered_story(params["url"]):
+                # The board has already removed pauses. A second pass would erase silent B-roll.
+                selected_candidates[0]["keep_segments"] = [[0.0,duration]]
             job["_candidates"] = selected_candidates
             _save_job_to_disk(job)
 
@@ -784,7 +828,8 @@ def process_job_pipeline(job_id: str):
                 review_list.append(_prepare_candidate(job, cand, idx))
             # A pack should open on the user's edited footage. Keep review separate
             # from publishing, and reuse this exact MP4 if nothing changes.
-            if review_list and params.get("edit_pack") and review_list[0]["duration"]<=90:
+            if (review_list and params.get("edit_pack") and not params.get("creative_director")
+                    and review_list[0]["duration"]<=90):
                 job["progress"]="Rendering your first edit for review…"
                 _save_job_to_disk(job)
                 first=review_list[0]
@@ -792,6 +837,9 @@ def process_job_pipeline(job_id: str):
                     preview=_render_candidate(job,first,first["clip_index"])
                     _upsert(job["clips"],preview)
                     job["actual_count"]=len(job["clips"])
+                    if preview.get("edit_plan",{}).get("creative_director"):
+                        first["preflight"] = preview["preflight"]
+                        first["edit_plan"]["creative_director"] = preview["edit_plan"]["creative_director"]
                     first.update(rendered_clip_url=preview["download_url"],
                                  rendered_updated_at=preview["updated_at"])
                 except (RuntimeError, ValueError) as exc:

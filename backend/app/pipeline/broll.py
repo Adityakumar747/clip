@@ -15,11 +15,20 @@ def _slugify(text: str) -> str:
 
 
 _STOCK_GROUPS = (
+    "phone phones smartphone cellphone mobile मोबाइल फोन फ़ोन", "bottle bottles बोतल",
+    "car cars कार गाड़ी gaadi", "bicycle cycle साइकिल", "product products प्रोडक्ट उत्पाद",
+    "riding ride चलाना", "book books किताब किताबें", "cup cups कप", "backpack backpacks bag बैग",
+    "motion moving movement गति", "person people इंसान व्यक्ति",
+    "motorcycle motorcycles motorbike bike bikes बाइक मोटरसाइकिल",
     "keyboard keyboards कीबोर्ड", "laptop laptops लैपटॉप", "code coding programmer कोडिंग",
     "typing टाइपिंग", "camera cameras कैमरा कैमरे", "photo photos photography photograph photographs photographer photographers tasveer तस्वीर फोटो",
-    "city cities शहर शहरों shehar shahar", "bike bikes बाइक मोटरसाइकिल motorcycle motorcycles",
+    "city cities शहर शहरों shehar shahar",
     "road roads सड़क सड़क sadak", "sun sunshine sunlight धूप dhoop सूरज suraj",
     "sunset सूर्यास्त शाम shaam", "fitness workout workouts exercise gym जिम फिटनेस कसरत",
+    "office ऑफिस workplace", "job jobs career नौकरी जॉब करियर naukri",
+    "travel यात्रा सफर", "flight airport उड़ान विमान फ्लाइट एयरपोर्ट",
+    "finance money पैसे पैसा", "savings saving बचत",
+    "graduation graduate graduated ग्रेजुएशन", "diploma degree डिग्री डिप्लोमा",
     "budget budgeting budgets बजट", "mumbai मुंबई मुम्बई", "education padhai पढ़ाई शिक्षा",
 )
 _STOCK_ALIASES = {k: group.split()[0] for group in _STOCK_GROUPS for k in group.split()}
@@ -30,15 +39,23 @@ def _stock_terms(text):
         r"[a-z0-9]+|[\u0900-\u0963\u0966-\u097f]+", text.casefold()) if len(w)>1}
 
 
-def local_queries(segments, start, end, limit):
+def local_queries(segments, start, end, limit, timeline=None):
     """Prioritize explicitly licensed user shots. Never infer a location from 'city'."""
     from app.pipeline.broll_catalog import library
     assets = library()
     folder = Path(__file__).resolve().parents[2] / "assets" / "broll"
     for src in sorted(folder.glob("*.mp4")):
+        # Precise illustrated overlays need the word-timed Director pass.
+        if timeline is not None and src.stem.endswith("_illustration"):
+            continue
         if re.fullmatch(r"[\w-]+\.mp4", src.name) and not src.is_symlink():
-            assets.append({"tags":src.stem.replace("_"," "), "filepath":str(src),
-                           "url":"/api/broll/"+src.name, "credit":"Bundled cutaway · "+src.name})
+            illustration = src.stem.endswith("_illustration")
+            credit = "ClipStudio · Original motion illustration" if illustration else "Bundled cutaway · "+src.name
+            assets.append({"tags":src.stem.removesuffix("_illustration").replace("_"," "), "filepath":str(src),
+                           "url":"/api/broll/"+src.name, "credit":credit})
+    if timeline is not None:
+        from app.pipeline.story_beats import stock_choices
+        return stock_choices(timeline,assets,limit)
     mentioned = {}
     for seg in segments:
         if seg.get("end", seg["start"]+1) <= start or seg["start"] >= end:

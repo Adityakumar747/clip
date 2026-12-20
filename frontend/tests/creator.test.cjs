@@ -21,6 +21,7 @@ const reply=body=>({ok:true,json:async()=>body});
 const calls=[];
 let missing=false;
 global.fetch=async(url,options={})=>{
+  if(url.endsWith('/vision/providers'))return reply({providers:{groq:'vision-test',anthropic:'claude-test'}});
   if(url.endsWith('/capabilities'))return reply(caps);
   if(url.endsWith('/transfers'))return reply({offset:999,result:upload});
   if(url.includes('/upload-video'))return reply(upload);
@@ -42,6 +43,52 @@ function named(label){
 const click=label=>fireEvent.click(named(label));
 const text=label=>fireEvent.click(screen.getByText(label,{exact:true,selector:'button'}));
 const write=(label,value)=>fireEvent.change(named(label),{target:{value}});
+test('Vision API uses one-job opt-in and Local only clears that choice',async()=>{
+  await mount();click('Choose video with Sky Portfolio');
+  fireEvent.change(document.querySelector('input[hidden][type=file]'),{target:{files:[new File(['video'],'test.mp4',{type:'video/mp4'})]}});
+  await flush();await flush();
+  assert.equal(calls.at(-1).vision_provider,'offline');
+  fireEvent.click(screen.getByLabelText('AI Creative Director'));
+  const selector=named('Vision analysis');
+  assert.equal(selector.value,'offline');
+  assert.equal(selector.querySelector('[value="gemini"]').disabled,true);
+  write('Vision analysis','groq');
+  assert.match(document.getElementById('vision-note').textContent,/220 transcript characters/);
+  text('Create video');await flush();
+  assert.equal(calls.at(-1).vision_provider,'groq');
+  assert.equal(selector.value,'offline');
+  write('Vision analysis','anthropic');
+  fireEvent.click(screen.getByLabelText('Local only'));
+  assert.equal(selector.disabled,true);
+  assert.equal(selector.value,'offline');
+  text('Create video');await flush();
+  assert.equal(calls.at(-1).vision_provider,'offline');
+  fireEvent.click(screen.getByLabelText('Local only'));
+  write('Vision analysis','anthropic');await flush();
+  cleanup();await mount();await flush();
+  assert.equal(named('Vision analysis').value,'offline');
+});
+test('Creative Director opts in, respects muted layers and restores original settings',async()=>{
+  await mount();text('Use sample');
+  const toggle=screen.getByLabelText('AI Creative Director');
+  assert.equal(toggle.checked,false);
+  const pack=packs.find(p=>p.roll==='off');
+  click('Apply '+pack.name);
+  text('Create video');await flush();
+  assert.equal(calls.at(-1).creative_director,false);
+  assert.equal(calls.at(-1).broll_intensity,'off');
+  fireEvent.click(toggle);text('Create video');await flush();
+  assert.equal(calls.at(-1).creative_director,true);
+  assert.equal(calls.at(-1).broll_intensity,'balanced');
+  assert.notEqual(calls.at(-1).sfx_intensity,'off');
+  fireEvent.click(toggle);text('Create video');await flush();
+  assert.equal(calls.at(-1).broll_intensity,'off');
+  fireEvent.click(toggle);
+  text('Edit layers');click('B-roll');click('Sound effects');click('Close settings');
+  click('Edit sample with Sky Portfolio');await flush();
+  assert.equal(calls.at(-1).broll_intensity,'off');
+  assert.equal(calls.at(-1).sfx_intensity,'off');
+});
 test('C04 C05 C20 C22 manual opener, undo, lock, explicit off switches, no depth model',async()=>{
   await mount();text('Use sample');click('Apply Sky Portfolio');
   write('Opening title','The golden hour');
@@ -124,4 +171,86 @@ test('C17 speech comparison preserves meaning-bearing numbers and exports timed 
   assert.deepEqual(compareWords('मैं १२ रुपये','मैं 12 रुपये'),{edits:0,count:3});
   assert.equal(compareWords('I paid ₹1,200','I paid ₹200').edits,1);
   assert.match(excerptSrt([{start:.11,end:1.33,text:'Hi'}]),/00:00:00,110 --> 00:00:01,330/);
+});
+
+test('Story beats seek across a cut and speed change and expire after trimming',async()=>{
+  const {emptyPlan,rebasePlan}=require('../src/components/editorTimeline');
+  const keep_segments=[[2,6],[9,13]];
+  const beats=[{role:'reason',start:4,end:6,text:'Because the orbit tilts.',keywords:['orbit']}];
+  const edit_plan={...emptyPlan(keep_segments),story:{beats}};
+  const candidate={clip_index:1,enabled:true,start:2,end:13,duration:4,speed:2,keep_segments,
+    rendered_clip_url:'/edit.mp4',rendered_updated_at:9,title:'Clip',edit_plan};
+  render(React.createElement(Review,{jobData:{job_id:'story',review_candidates:[candidate],source_url:'/input.mp4',source_duration:15}}));
+  await flush();
+  fireEvent.click(screen.getByText(beats[0].text));
+  assert.equal(document.querySelector('video').currentTime,2);
+  text('Show source');
+  fireEvent.click(screen.getByText(beats[0].text));
+  assert.equal(document.querySelector('video').currentTime,9);
+  assert.deepEqual(rebasePlan(edit_plan,keep_segments,2,1).story.beats,beats);
+  assert.equal(rebasePlan(edit_plan,[[3,6],[9,13]]).story.beats,undefined);
+});
+
+test('New gallery search and local story assembly hand off the selected template once',async()=>{
+  const original=global.fetch;
+  let created;
+  global.fetch=async(url,options={})=>{
+    if(url.endsWith('/api/stories')){
+      if(options.method==='POST'){created=JSON.parse(options.body);return reply({id:'story1'});}
+      return reply([]);
+    }
+    if(url.endsWith('/api/stories/story1'))return reply({id:'story1',name:'Demo',status:'done',version:1,
+      shots:[],assets:{},history:[],result:{...upload,video_path:'/uploads/assembled.mp4'}});
+    return original(url,options);
+  };
+  try{
+    await mount();
+    write('Search edit packs','Olive');
+    assert.equal(document.querySelectorAll('.pack-grid article').length,1);
+    click('Apply Olive Notes');
+    fireEvent.click(screen.getByText('Multiple raw clips'));
+    await flush();
+    fireEvent.change(document.querySelector('dialog[aria-label="Build a story"] input[type=file]'),{
+      target:{files:['a.mp4','b.mp4'].map(name=>new File(['video'],name,{type:'video/mp4'}))}});
+    text('Build with Olive Notes →');
+    await flush();await flush();
+    assert.equal(created.auto_render,true);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].url,'/uploads/assembled.mp4');
+    assert.equal(calls[0].local_only,true);
+    assert.equal(calls[0].review_before_render,true);
+    assert.equal(calls[0].edit_pack.id,'olive');
+  }finally{global.fetch=original;}
+});
+
+test('Director edits title and timing locally, invalidating old proof', async()=>{
+  const file=require.resolve('../src/components/Remotion/LiveReview');
+  const mod=require(file);
+  const Module=require('module');
+  const before=Module._load;
+  const seek=[];
+  function Draft({clip,player}){
+    React.useImperativeHandle(player,()=>({pause(){},seekTo:f=>seek.push(f)}));
+    return React.createElement('output',{'data-testid':'live'},clip.edit_plan.title_fx[0].text);
+  }
+  const review=require.resolve('../src/components/PreRenderReview');
+  const cache=require.cache[review];
+  delete require.cache[review];
+  Module._load=function(id,...args){return id==='./Remotion/LiveReview'?{...mod,LiveReview:Draft}:before.call(this,id,...args)};
+  let Live;
+  try { Live=require(review).default; } finally { Module._load=before;require.cache[review]=cache; }
+  const candidate={clip_index:1,enabled:true,start:0,end:12,duration:12,keep_segments:[[0,12]],
+    rendered_clip_url:'/edit.mp4',rendered_updated_at:9,title:'Clip',edit_plan:{layers:{titles:true},creative_director:{status:'offline'},title_fx:[{text:'Opening',start:0,seconds:2}]}};
+  render(React.createElement(Live,{jobData:{job_id:'live',review_candidates:[candidate],source_url:'/input.mp4',source_duration:12}}));
+  await flush();
+  fireEvent.click(screen.getByText('Live draft'));
+  fireEvent.change(screen.getByLabelText('Title 1'),{target:{value:'School'}});
+  fireEvent.change(screen.getByLabelText('Title 1 start'),{target:{value:'4'}});
+  assert.equal(screen.getByTestId('live').textContent,'School');
+  assert.equal(seek.at(-1),Math.round(4.48*30));
+  assert.equal(document.querySelector('a[download]'),null);
+  assert.equal(screen.queryByText('Watch preview'),null);
+  const {rebasePlan}=require('../src/components/editorTimeline');
+  const trimmed=rebasePlan({...candidate.edit_plan,keep_segments:[[0,12]]},[[1,12]]);
+  assert.deepEqual(trimmed.creative_director,{status:'timeline edited',scenes:[]});
 });

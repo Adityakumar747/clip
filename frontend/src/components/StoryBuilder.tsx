@@ -15,7 +15,7 @@ async function story<T>(path='',method='GET',body?:unknown):Promise<T>{
   if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'Check the take list and time ranges.');
   return data;
 }
-export default function StoryBuilder({onReady}:{onReady:(source:Source)=>void}){
+export default function StoryBuilder({onReady,packName}:{onReady:(source:Source,finish?:boolean)=>void;packName:string}){
   const dialog=useRef<HTMLDialogElement>(null);
   const [board,setBoard]=useState<Board>();
   const [recent,setRecent]=useState<Board[]>([]);
@@ -31,7 +31,7 @@ export default function StoryBuilder({onReady}:{onReady:(source:Source)=>void}){
   const dirty=!!board&&JSON.stringify(shots)!==JSON.stringify(board.shots);
   const duration=shots.reduce((sum,a)=>sum+(a.enabled?a.end-a.start:0),0);
   function update(value:Board){setBoard(value);setShots(value.shots);select(i=>Math.min(i,Math.max(0,value.shots.length-1)));}
-  async function task(action:()=>Promise<void>){
+  async function task(action:()=>Promise<unknown>){
     setBusy('Preparing…');setError('');
     try{await action();}catch(e){setError(e instanceof Error?e.message:'Could not open the storyboard.');}
     finally{setBusy('');}
@@ -41,21 +41,29 @@ export default function StoryBuilder({onReady}:{onReady:(source:Source)=>void}){
       const data=await story<Board>('/'+id);
       if(!['analyzing','rendering'].includes(data.status)){
         update(data);if(data.status==='error')setError(data.progress);
-        setRecent(await story<Board[]>());break;
+        setRecent(await story<Board[]>());return data;
       }
       setBusy(data.progress);
       await new Promise(resolve=>setTimeout(resolve,1400));
     }
   }
-  async function create(){
+  function sendToEditor(data:Board,finish=false){
+    const f=data.result;
+    if(!f||!dialog.current?.open)return;
+    onReady({url:f.video_path,local:src(f.filename),filename:f.filename,name:data.name,duration:f.duration},finish);
+    dialog.current.close();
+  }
+  async function create(auto_render=false,finish=false){
     const assets=[];
     for(const [i,file] of files.entries()){
       setBusy('Checking '+file.name);
       const video=await uploadVideo(file,n=>setBusy('Importing '+(i+1)+' of '+files.length+' · '+n+'%'));
       assets.push(video.filename);
     }
-    const {id}=await story<{id:string}>('','POST',{name:name||'New story',assets,style,brief,analyze});
-    select(0);await load(id);
+    const {id}=await story<{id:string}>('','POST',{name:name||'New story',assets,style,brief,analyze,auto_render});
+    select(0);
+    const result=await load(id);
+    if(finish&&result.status!=='error')sendToEditor(result,true);
   }
   async function persist(render=false){
     if(!board)return;
@@ -97,15 +105,21 @@ export default function StoryBuilder({onReady}:{onReady:(source:Source)=>void}){
           {files.length>0&&<div className={s.names}>{files.map((f,i)=><span key={i}>{i+1} · {f.name}</span>)}</div>}
           <label>Story name<input placeholder="Launch week" maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></label>
           <label>Story structure<select value={style} onChange={e=>setStyle(e.target.value)}><option value="interview">Interview · question to answer</option><option value="tutorial">Tutorial · ordered steps</option><option value="launch">Product · result first</option><option value="montage">Montage · file order and fades</option></select></label>
-          <label>Creative brief for you and your assistant<textarea rows={2} value={brief} onChange={e=>setBrief(e.target.value)} maxLength={450} placeholder="Keep the opening question and end on the reveal."/></label>
-          <label className={s.line}><input type="checkbox" checked={analyze} onChange={e=>setAnalyze(e.target.checked)}/> Suggest order and trim silence using local speech</label>
-          <p>Review every cut before rendering. You can keep all the takes, including suggested alternatives.</p>
-          <button className={s.cta} disabled={files.length<2||files.length>30} onClick={()=>void task(create)}>Create storyboard →</button>
+          <label>Opening topic (optional)<textarea rows={2} value={brief} onChange={e=>setBrief(e.target.value)} maxLength={450} placeholder="Which lens is best for portraits?"/></label>
+          <label className={s.line}><input type="checkbox" checked={analyze} onChange={e=>setAnalyze(e.target.checked)}/> Use local speech for opening selection, step order and pause cuts</label>
+          <p>{style==='montage'?'Keep upload order with fade entrances.':analyze?'Match opening questions to your topic. Name silent shots after the subject to place them near related speech.':'Keep upload order and timing.'} Undo restores the original takes.</p>
+          <div className={s.line}>
+            <button type="button" className={s.cta} disabled={files.length<2||files.length>30} onClick={()=>void task(()=>create(true,true))}>Build with {packName} →</button>
+            <small>Applies your current edit settings locally and opens a review. Keep this window open to continue automatically.</small>
+            <button type="button" disabled={files.length<2||files.length>30} onClick={()=>void task(()=>create(true))}>Render assembly only</button>
+            <button type="button" disabled={files.length<2||files.length>30} onClick={()=>void task(()=>create())}>Review cuts first</button>
+          </div>
         </div>:<>
           {board.status==='error'&&<button onClick={()=>void task(async()=>{
             await story('/'+board.id+'/retry','POST',{version:board.version});await load(board.id);
           })}>Retry interrupted task</button>}
           {board.brief&&<p>{board.brief}</p>}{board.notice&&<p>{board.notice}</p>}
+          <p>{Object.keys(board.assets).length} takes · {duration.toFixed(1)}s selected · {shots.filter(a=>!a.enabled).length} skipped · {Math.max(0,Object.values(board.assets).reduce((total,a)=>total+a.duration,0)-duration).toFixed(1)}s removed</p>
           <div className={s.timeline}>{shots.map((x,i)=>x.enabled&&<button key={i} aria-pressed={selected===i} style={{flexGrow:Math.max(.1,x.end-x.start)}} onClick={()=>select(i)}>{i+1} · {x.role}</button>)}</div>
           <div className={s.body}>
             <div className={s.viewer}>
@@ -122,6 +136,7 @@ export default function StoryBuilder({onReady}:{onReady:(source:Source)=>void}){
                 <button disabled={x.locked||shots.length===60||shots.slice(i+1).some(a=>a.locked)} aria-label="Duplicate shot" onClick={()=>{const copy=[...shots];copy.splice(i+1,0,{...x});setShots(copy);}}><Copy size={15}/></button>
                 <button aria-label={x.locked?'Unlock shot':'Lock shot'} onClick={()=>patch(i,{locked:!x.locked})}>{x.locked?<Lock size={15}/>:<Unlock size={15}/>}</button>
               </div>
+              <small>{x.asset.slice(9)}</small>
               <p>{x.label}</p>
               <fieldset className={s.line} disabled={x.locked}>
                 {(['start','end'] as const).map(edge=><label key={edge}>{edge==='start'?'In':'Out'} (s)<input type="number" min={0} max={board.assets[x.asset].duration} step={.01} value={x[edge]} onBlur={()=>snap(i,edge)} onChange={e=>patch(i,{[edge]:+e.target.value})}/></label>)}
@@ -133,7 +148,7 @@ export default function StoryBuilder({onReady}:{onReady:(source:Source)=>void}){
             <strong>{duration.toFixed(1)}s · {shots.filter(a=>a.enabled).length} shots</strong>
             <button disabled={!dirty&&!board.history.length} onClick={()=>dirty?update(board):void task(async()=>update(await story<Board>('/'+board.id+'/undo','POST',{version:board.version})))}><Undo2 size={15}/> Undo</button>
             <button disabled={!dirty} onClick={()=>void task(()=>persist())}>Save edits</button>
-            {board.result&&!dirty?<button className={s.cta} onClick={()=>{const f=board.result!;onReady({url:f.video_path,local:src(f.filename),filename:f.filename,name:board.name,duration:f.duration});dialog.current?.close()}}>Use in Auto Edit →</button>:
+            {board.result&&!dirty?<button className={s.cta} onClick={()=>sendToEditor(board)}>Use in Auto Edit →</button>:
               <button className={s.cta} disabled={!shots.length||duration<=0} onClick={()=>void task(()=>persist(true))}>Render story →</button>}
           </div>
         </>}

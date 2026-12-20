@@ -26,6 +26,7 @@ class NewStory(BaseModel):
     name:str=Field(default="New story",max_length=120)
     assets:list[str]=Field(min_length=2,max_length=30)
     style:Literal["interview","tutorial","launch","montage"]="interview"
+    auto_render:bool=False
     analyze:bool=True
     brief:str=Field(default="",max_length=450)
 
@@ -106,10 +107,28 @@ def _path(name):
     return Path(uploaded(name).path)
 
 
+def rendered_story(path):
+    """A prior assembly owns its trims, including silent inserts and locked shots."""
+    source=Path(path)
+    if not source.name.endswith("_story.mp4") or source.parent.resolve()!=(root()/"uploaded_videos").resolve():
+        return False
+    for version in (root()/"stories").glob("*/v[0-9]*.json"):
+        try:
+            record=json.loads(version.read_text(encoding="utf8"))
+            result=record.get("result") or {}
+            if (result.get("filename")==source.name and result.get("size_bytes")==source.stat().st_size
+                    and record.get("timeline")):
+                return True
+        except (OSError,ValueError,AttributeError):
+            continue
+    return False
+
+
 def _speech(path):
     from app.pipeline.transcriber import get_whisper_model
+    from app.config import whisper_model_name
     stat=path.stat()
-    stamp=hashlib.sha256(f"{path.name}/{stat.st_size}/{stat.st_mtime_ns}/{os.getenv('LOCAL_WHISPER_MODEL','small')}".encode()).hexdigest()
+    stamp=hashlib.sha256(f"{path.name}/{stat.st_size}/{stat.st_mtime_ns}/{whisper_model_name()}".encode()).hexdigest()
     cache=root()/"stories"/(stamp+".json")
     if cache.is_file():
         return json.loads(cache.read_text(encoding="utf8"))
@@ -130,9 +149,99 @@ def classify(text,style):
         return "Hook"
     if re.search(r"\b(finally|result|solution|therefore|in short|isliye)\b|नतीजा|इसलिए",text):
         return "Result"
+    if style=="tutorial" and _step(text)<999:
+        return "Proof"
     if re.search(r"\b(example|watch|demo|proof|step|dekho)\b|देखो|उदाहरण",text):
         return "Proof"
     return "Context" if text else "Take"
+
+
+def _step(text):
+    match=re.search(r"(?:^|\s)(?:step|चरण|स्टेप)\s*[:#-]?\s*(\d{1,2}|one|two|three|four|five|एक|दो|तीन|चार|पाँच)(?=\s|[.:,।-]|$)",text.casefold())
+    if not match:
+        return 999
+    token=match[1]
+    if token.isdigit():
+        return int(token)
+    return 1+"one two three four five एक दो तीन चार पाँच".split().index(token)%5
+
+
+def _terms(text):
+    from app.pipeline.broll import _stock_terms
+    return _stock_terms(text.replace("_"," ")) - set(
+        "this with and the for you are video shot clip take opening first then from your show में और है एक".split())
+
+
+def _sequence(shots,board):
+    """Keep each speaker's fragments together. Move silent inserts by local filename cues only."""
+    style=board["style"]
+    order=["Hook","Context","Take","Proof","Cutaway","Result","CTA"]
+    if style=="launch":
+        order=["Hook","Result","Context","Take","Proof","Cutaway","CTA"]
+    if style=="tutorial":
+        order=["Hook","Context","Proof","Take","Cutaway","Result","CTA"]
+    theme=_terms(board.get("brief",""))
+    def rank(shot):
+        role=shot["role"]
+        step=_step(shot["label"]) if style=="tutorial" and role=="Proof" else 999
+        # Topic relevance breaks ties for competing openings, never reorder supporting answers by keywords.
+        overlap=len(theme & _terms(shot["label"])) if role=="Hook" else 0
+        return order.index(role), step,-overlap
+    ordered=sorted(shots,key=rank)
+    inserts={}
+    for item in shots:
+        if item["role"]!="Cutaway":
+            continue
+        terms=_terms(Path(item["asset"][9:]).stem)
+        targets=[s for s in ordered if s["enabled"] and s["role"] not in ("Cutaway","CTA")]
+        if terms and targets:
+            score=lambda s:len(terms & _terms(s["label"]))
+            target=max(targets,key=score)
+            if score(target):
+                ordered.remove(item)
+                inserts.setdefault(target["asset"],[]).append(item)
+    return [piece for shot in ordered for piece in [shot,*inserts.get(shot["asset"],[])]]
+
+
+def _tighten(shots,board):
+    # Cap the entire board at 60 shots. Preserve breath on both sides of a long pause.
+    remaining=60-len(shots)
+    result=[]
+    for shot in shots:
+        words=board["assets"][shot["asset"]]["words"]
+        start=shot["start"]
+        for left,right in zip(words,words[1:]):
+            if not remaining or not shot["enabled"]:
+                break
+            if right["start"]-left["end"]<1.1:
+                continue
+            end=round(left["end"]+.24,3)
+            resume=round(right["start"]-.16,3)
+            if end-start<.7 or shot["end"]-resume<.7:
+                continue
+            result.append(dict(shot,start=start,end=end))
+            remaining-=1
+            start=resume
+        result.append(dict(shot,start=start))
+    previous=None
+    for shot in result:
+        if not shot["enabled"]:
+            continue
+        if not previous or previous["asset"]==shot["asset"]:
+            shot["transition"]="cut"
+        elif shot["role"]=="Cutaway" or previous["role"]=="Cutaway":
+            shot["transition"]="blur"
+        elif shot["role"] in ("Result","CTA"):
+            shot["transition"]="white" if board["style"]=="launch" else "fade"
+        elif board["style"]=="launch":
+            shot["transition"]="cut"
+        if shot["start"] or shot["end"]<board["assets"][shot["asset"]]["duration"]:
+            excerpt=" ".join(w["word"] for w in board["assets"][shot["asset"]]["words"]
+                             if shot["start"]<=w["start"]<shot["end"])
+            if excerpt:
+                shot["label"]=excerpt[:180]
+        previous=shot
+    return result
 
 
 def _plan(board,analyze):
@@ -160,8 +269,9 @@ def _plan(board,analyze):
                 end=min(end,words[-1]["end"]+.22)
                 if end-start<.4:
                     start,end=0,info["duration"]
-            repeat=len(words)>=6 and text.casefold() in repeats
-            repeats.add(text.casefold())
+            identity=re.sub(r"[.,!?:।]+(?=\s|$)","",text.casefold()).strip()
+            repeat=len(words)>=6 and identity in repeats
+            repeats.add(identity)
             if not words and not info["has_audio"]:
                 role="Cutaway"
             transition={"interview":"cut","tutorial":"cut","launch":"white","montage":"fade"}[board["style"]]
@@ -169,17 +279,17 @@ def _plan(board,analyze):
             shot=Shot(asset=name,start=round(start,3),end=round(end,3),role=role,transition=transition,
                       enabled=not repeat,label=label).model_dump()
             shots.append(shot)
-        # Only reorder complete takes. A user can undo this as one change.
-        original=list(shots)
-        if analyze and board["style"]!="montage":
-            order=(["Hook","Result","Context","Take","Proof","Cutaway","CTA"] if board["style"]=="launch"
-                   else ["Hook","Context","Take","Proof","Cutaway","Result","CTA"])
-            if board["style"]=="tutorial":
-                order=["Hook","Context","Proof","Take","Cutaway","Result","CTA"]
-            shots.sort(key=lambda s:order.index(s["role"]))
+        original=[dict(s,start=0,end=board["assets"][s["asset"]]["duration"],enabled=True,transition="cut") for s in shots]
+        if ready and board["style"]!="montage" and any(info["words"] for info in board["assets"].values()):
+            shots=_tighten(_sequence(shots,board),board)
         if original!=shots:
             board["history"]=[original]
         board.update(status="ready",progress="Review the story order",shots=shots)
+        if board.get("auto_render"):
+            validate_shots(board,shots)
+            board.update(status="rendering",progress="Preparing master")
+            _write(board)
+            return _render(board)
     except Exception as exc:
         board.update(status="error",progress="Could not inspect a take. Re-import the original files.",error=type(exc).__name__)
     _write(board)
@@ -193,7 +303,7 @@ def create(body:NewStory):
     if any(x["duration"]<.25 for x in assets.values()):
         raise HTTPException(422,"Each take must contain at least a quarter second of video.")
     board=dict(id=uuid.uuid4().hex[:16],name=body.name.strip() or "New story",brief=body.brief,
-               style=body.style,analyze=body.analyze,assets=assets,status="analyzing",progress="Preparing takes",version=1,
+               style=body.style,analyze=body.analyze,auto_render=body.auto_render,assets=assets,status="analyzing",progress="Preparing takes",version=1,
                shots=[],history=[],result=None)
     _write(board)
     _pool.submit(_plan,board,body.analyze)
@@ -288,7 +398,10 @@ def _render(board):
                 sound=s["sound"] and board["assets"][s["asset"]]["has_audio"]
                 if not sound:
                     args+=["-f","lavfi","-i","anullsrc=r=48000:cl=stereo"]
-                vf="fps=30,scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x141416,setsar=1,format=yuv420p"
+                vf=("fps=30,split[back][front];[back]scale=270:480:force_original_aspect_ratio=increase,"
+                    "crop=270:480,gblur=sigma=14,eq=brightness=-0.18,scale=1080:1920[bg];"
+                    "[front]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2[fg];"
+                    "[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p")
                 if i and s["transition"]!="cut":
                     if s["transition"]=="blur":
                         vf+=",gblur=sigma=9:enable='lt(t,.09)'"

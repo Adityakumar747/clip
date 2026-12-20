@@ -21,6 +21,9 @@ LOCK = threading.Semaphore(2)
 class TitleFX(BaseModel):
     text: str = Field(min_length=1, max_length=48)
     behind: bool = True
+    editorial: bool = False
+    palette: Literal["","cherry","ocean","forest","indigo","amber"] = ""
+    motif: Literal["","study","notes","travel","career","finance"] = ""
     background: Literal["original", "blur", "mono", "darken", "warm"] = "original"
     color: str = Field(default="#FFDD45", pattern=r"^#[a-fA-F0-9]{6}$")
     font: Literal["Anton", "Poppins", "Bangers", "Bebas Neue", "Georgia", "Consolas", "Montserrat", "Outfit", "Space Grotesk"] = "Anton"
@@ -277,6 +280,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             "glow": r"\bord1\shad0",
             "glitch": r"\bord1\shad0",
         }.get(fx.finish, ""))
+    if fx.motif and fx.editorial and not foreground:
+        from app.pipeline.director_art import artwork
+        return header + artwork(fx) + "".join(events)
     return header + "".join(events)
 
 
@@ -310,6 +316,8 @@ def composite(source, output, fx, still=False, *, design=None, footage=None, dur
                 mask_index += 1
                 effect = {"blur": "gblur=sigma=14", "mono": "hue=s=0",
                           "darken": "eq=brightness=-0.19", "warm": "colorbalance=rs=.25:bs=-.20"}.get(cue.background)
+                if cue.editorial and cue.behind:
+                    effect = "drawbox=x=0:y=0:w=iw:h=ih:color=0xFFF5EB:t=fill"
                 bg = []
                 if effect:
                     bg.append(f"{effect}:enable='between(t,{cue.start},{cue.start+cue.seconds})'")
@@ -350,7 +358,19 @@ def composite(source, output, fx, still=False, *, design=None, footage=None, dur
                     expand_mask(f"inside{i}",f"m{i}")
                 else:
                     expand_mask(f"raw{i}",f"m{i}")
-                filters.append(f"[{base}][clean{i}][m{i}]maskedmerge{after}[{dest}]")
+                if cue.motif and cue.editorial and cue.behind:
+                    # Scale the live subject and its alpha together. Leave the full frame
+                    # intact outside the insert and keep captions on the final canvas.
+                    sw, sh = 2*round(w*.356), 2*round(h*.356)
+                    fit = f"scale={sw}:{sh},pad={w}:{h}:(ow-iw)/2:oh-ih,setsar=1"
+                    filters.extend([
+                        f"[clean{i}]{fit}[portrait{i}]",
+                        f"[m{i}]extractplanes=y,{fit},split=3[ma{i}][mb{i}][mc{i}]",
+                        f"[ma{i}][mb{i}][mc{i}]mergeplanes=0x001020:yuv444p[small{i}]",
+                        f"[{base}][portrait{i}][small{i}]maskedmerge=enable='between(t,{cue.start},{cue.start+cue.seconds})'{after}[{dest}]"
+                    ])
+                else:
+                    filters.append(f"[{base}][clean{i}][m{i}]maskedmerge{after}[{dest}]")
             previous = dest
         if design:
             from app.pipeline.pack_motion import add_graphics

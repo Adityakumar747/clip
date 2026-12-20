@@ -11,6 +11,7 @@ type Props={value:PackSetup; change:(value:PackSetup)=>void; review?:boolean;
 export default function PackControls({value,change,review,disabled,uploading}:Props){
   const [error,setError]=useState('');
   const pack=packs.find(item=>item.id===value.id);
+  const cinema=pack?.group==='Cinema';
   const update=(patch:Partial<PackSetup>)=>change({...value,...patch});
   async function add(files:File[]){
     if(!files.length)return;
@@ -27,16 +28,23 @@ export default function PackControls({value,change,review,disabled,uploading}:Pr
   return <details className="pack-controls">
     <summary>{review?pack?.name+' · Edit graphics':'Customize graphics'}</summary>
     <fieldset disabled={disabled}>
-      <label className="pack-toggle"><input type="checkbox" checked={value.cards} onChange={e=>update({cards:e.target.checked})}/>{value.id==='comment'?'Animated reply':'Photo sequence'}</label>
+      <label className="pack-toggle"><input type="checkbox" checked={value.cards} onChange={e=>update({cards:e.target.checked})}/>{['comment','reply'].includes(value.id)?'Animated reply':pack?.paper?'Motion sequence':'Photo sequence'}</label>
       {value.cards&&<>
         <label>Sequence headline<input value={value.headline} placeholder={value.text||'From speech'} maxLength={44} onChange={e=>update({headline:e.target.value})}/></label>
         <label>Start in edited seconds<input type="number" step=".1" min={0} max={7200} placeholder={value.at===undefined?'Automatic':'Auto · '+value.at.toFixed(1)}
           value={value.manual_at?value.at??'':''} onChange={e=>update({at:e.target.value===''?undefined:Number(e.target.value),manual_at:e.target.value!==''})}/></label>
-        {value.id!=='comment'&&<><small>{value.assets?.length?value.assets.length+' custom videos':'Uses frames from this cut.'}</small>
+        {!['comment','reply','ribbon','typecase'].includes(value.id)&&<><small>{value.assets?.length?value.assets.length+' custom videos':cinema?'Live center with frames from this cut.':'Uses frames from this cut.'}</small>
         {uploading&&<label className="pack-file">Choose up to five videos<input type="file" multiple accept="video/*" onChange={e=>{void add(Array.from(e.target.files||[]));e.target.value='';}}/></label>}
         {!!value.assets?.length&&<button type="button" onClick={()=>update({assets:[]})}>Use frames from this cut</button>}</>}
       </>}
-      <label className="pack-toggle"><input type="checkbox" checked={value.emphasis!==false} onChange={e=>update({emphasis:e.target.checked})}/>Emphasize a later word</label>
+      <label className="pack-toggle"><input type="checkbox" checked={value.emphasis!==false} onChange={e=>update({emphasis:e.target.checked})}/>{cinema?'Animate key phrases from speech':'Emphasize a later word'}</label>
+      {cinema&&value.emphasis!==false&&value.beats_fx?.map(cue=>{
+        const key=cue.source||cue.text;
+        return <label key={cue.start}>Phrase at {cue.start.toFixed(1)}s · {cue.role}
+          <input value={value.phrases?.[key]??cue.text} maxLength={32} placeholder="Hidden when empty"
+            onChange={e=>update({phrases:{...value.phrases,[key]:e.target.value}})}/>
+        </label>;
+      })}
       {value.emphasis!==false&&<label>Highlight {value.accent_at!==undefined?'· '+value.accent_at.toFixed(1)+'s':''}
         <input maxLength={28} placeholder={value.accent_word||'Auto · for cuts of 10s or more'} value={value.accent_text||''} onChange={e=>update({accent_text:e.target.value})}/></label>}
       {value.emphasis!==false&&<label>Highlight position

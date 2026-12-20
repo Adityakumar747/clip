@@ -56,8 +56,8 @@ register("edit_story","Save a complete shot list using the version from read_sto
 register("undo_story","Restore the previous shot list when the user requests undo.","POST","/stories/{id}/undo",EDIT,"id version")
 register("render_story","Render the saved story to a new vertical master. Poll read_story for result.filename, then start_edit.","POST","/stories/{id}/render",EDIT,"id version")
 register("list_projects","List local clipping projects and statuses.","GET","/projects")
-register("start_edit","Start local analysis of one imported asset or demo:creator. Use clips for highlights, reel for a single edit. Stops for review.","POST","/assistant/start",
-         dict(asset=TEXT,template=TEXT,mode=enum("clips reel"),language=enum("auto en hi hinglish"),topic=TEXT,count=POS),"asset template mode")
+register("start_edit","Start local analysis of one imported asset or demo:creator. Use clips for highlights, reel for a single edit. Set creative_director to plan scene effects locally. Stops for review.","POST","/assistant/start",
+         dict(asset=TEXT,template=TEXT,mode=enum("clips reel"),language=enum("auto en hi hinglish"),topic=TEXT,count=POS,creative_director=B),"asset template mode")
 register("project_status","Check progress and available clip indices.","GET","/jobs/{job_id}",PROJ,"job_id")
 register("find_scenes","Search local shots by tag, color, faces or optional installed OCR.","POST","/jobs/{job_id}/scenes",
          dict(**PROJ,text=TEXT,ocr=B),"job_id")

@@ -36,6 +36,32 @@ def wait_for(jid,final):
 
 
 class PackFlow(unittest.TestCase):
+    def test_story_drives_gallery_and_payoff_after_trim_and_speed(self):
+        def line(start,text):
+            words=[dict(word=w,start=start+i*.4,end=start+i*.4+.35)
+                   for i,w in enumerate(text.split())]
+            return dict(start=start,end=words[-1]["end"],text=text,words=words)
+        speech=[line(0,"Welcome back."),line(5,"Try deleted."),
+                line(16,"For example soft light."),line(24,"Never promise profit."),
+                line(32,"Finally movement.")]
+        def plan(**kw):
+            return plan_pack(Pack(id="sky",**kw),speech,[(0,4),(10,46)],2)
+        result=plan()
+        self.assertEqual((result["insert_role"],result["text"],result["at"]),("example","soft light",5.6))
+        self.assertEqual((result["accent_role"],result["accent_word"],result["accent_at"]),("reveal","movement",13.2))
+        manual=plan(at=3.4,headline="Handpicked",accent_text="Manual")
+        self.assertEqual((manual["at"],manual["text"],manual["accent_word"]),(3.4,"Handpicked","Manual"))
+        self.assertNotIn("insert_role",manual)
+
+    def test_identical_gallery_uses_one_portrait_unless_assets_supplied(self):
+        from PIL import Image
+        from app.pipeline.pack_motion import graphics, repeated_shot
+        frames=[Image.new("RGB",(100,120),color) for color in ("red","blue","yellow")]
+        self.assertFalse(repeated_shot(frames))
+        with patch("app.pipeline.pack_motion.frame_at",return_value=frames[0]):
+            layers=list(graphics(dict(id="sky",at=3,text="Hello"),None,12))
+            self.assertEqual(len(layers),4) # paper, heading, orbit, one portrait
+
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

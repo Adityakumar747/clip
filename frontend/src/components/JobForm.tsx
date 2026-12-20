@@ -24,6 +24,9 @@ import './creator.css';
 type Props = {onSubmit:(params:JobParams)=>void|Promise<boolean|undefined>;isLoading:boolean};
 type Source = {url:string; name:string; filename?:string; duration?:number; local?:string; width?:number; height?:number; hasAudio?:boolean; bytes?:number};
 const demo:Source={url:'demo:creator',name:'Portrait lighting',duration:17.333,width:720,height:1280,hasAudio:true,local:API_BASE_URL+'/api/demo'};
+const visionNames={groq:'Groq',gemini:'Gemini',anthropic:'Claude (Anthropic)',openai:'OpenAI'};
+const visionIds=Object.keys(visionNames) as Array<keyof typeof visionNames>;
+type Vision=NonNullable<JobParams['vision_provider']>;
 type Capability={rvm:boolean;local_whisper:boolean;groq:boolean;gemini:boolean;pexels:boolean;max_upload_mb:number;free_bytes:number};
 const layerNames=['titles','captions','broll','zooms','sfx','music','clean_audio'] as const;
 const uploadedUrl=(filename:string)=>API_BASE_URL+'/api/uploaded/'+encodeURIComponent(filename);
@@ -93,7 +96,13 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
   const [captionsOn,setCaptionsOn]=useState(true);
   const [pinned,setPinned]=useState<Partial<Pick<Recipe,'zoom'|'sfx'>>>({});
   const [last,setLast]=useState({audio:defaultAudio,zoom:'subtle',sfx:'light',roll:'balanced'});
-  const [roll,setRoll]=useState(initial.roll);
+  const [packRoll,setRoll]=useState(initial.roll);
+  const [sfxMuted,setSfxMuted]=useState(false);
+  const [rollMuted,setRollMuted]=useState(false);
+  const [director,setDirector]=useState(false);
+  // Consent is deliberately excluded from the draft, undo and style snapshots.
+  const [vision,setVision]=useState<Vision>('offline');
+  const [models,setModels]=useState<Record<string,string>>({});
   const [framing,frame]=useState<JobParams['framing']>('auto');
   const [grade,setGrade]=useState(initial.grade);
   const [name,setName]=useState('');
@@ -122,24 +131,27 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
   const unknownLength=auto&&detect&&!source?.duration;
   const rangeActive=long||unknownLength;
   const invalidRange=min>max||min<5||min>120||max>180||max<15||count<1||count>80||![min,max,count].every(Number.isInteger);
-  const style={design,musicMuted,kit,ratio,titles,titlesOn,captionsOn,audio,roll,clean,grade,pinned,last,framing,pins,locks,story,speed,language,dictionary,hint,lowMotion};
+  const roll=director&&!locks.broll?(rollMuted?'off':packRoll==='off'?'balanced':packRoll):packRoll;
+  const sfx=director&&!locks.sfx?(sfxMuted||lowMotion?'off':kit.sfx==='off'?'light':kit.sfx):kit.sfx;
+  const style={design,musicMuted,kit,ratio,titles,titlesOn,captionsOn,audio,roll:packRoll,rollMuted,sfxMuted,clean,grade,pinned,last,framing,pins,locks,story,speed,language,dictionary,hint,lowMotion};
   const [before,setBefore]=useState<typeof style>();
   function restoreStyle(s:typeof style){
     setDesign(s.design);muteMusic(!!s.musicMuted);
-    setRatio(s.ratio);setKit(s.kit);setTitles(s.titles);setTitlesOn(s.titlesOn);setCaptionsOn(s.captionsOn);setAudio(s.audio);setRoll(s.roll);
+    setRatio(s.ratio);setKit(s.kit);setTitles(s.titles);setTitlesOn(s.titlesOn);setCaptionsOn(s.captionsOn);setAudio(s.audio);setRoll(s.roll);setRollMuted(!!s.rollMuted);setSfxMuted(!!s.sfxMuted);
     setClean(s.clean);setGrade(s.grade);setPinned(s.pinned);setLast(s.last);frame(s.framing);setPins(s.pins);setLocks(s.locks);
     setStory(s.story);setSpeed(s.speed);setLanguage(s.language);setDictionary(s.dictionary);setHint(s.hint);setLowMotion(s.lowMotion);
     setBefore(undefined);
   }
   const snapshot={...style,gallery,source:source&&{...source,local:undefined},showLink,address,auto,detect,count,min,max,topic,
-    details,review,name,quality,ratio,provider,localOnly,thumb,promo};
+    details,review,name,quality,ratio,provider,localOnly,director,thumb,promo};
   const draft=useStudioDraft('creator:v3',snapshot,s=>{
     if(!s.kit?.title||!Array.isArray(s.titles)||!s.locks||!s.pins||!s.audio||!s.last)return false;
     if(s.source?.url===demo.url)setSource(demo);
     else setSource(s.source&&{...s.source,local:s.source.filename?uploadedUrl(s.source.filename):undefined});
+    setVision("offline");
     restoreStyle(s);setGallery(s.gallery||'titles');toggleLink(s.showLink);setAddress(s.address);setAuto(s.auto);setDetect(s.detect);
     setCount(s.count);setMin(s.min);setMax(s.max);setTopic(s.topic);expand(s.details);setReview(s.review);
-    setName(s.name);setQuality(s.quality);setRatio(s.ratio);setProvider(s.provider);setLocalOnly(s.localOnly);
+    setName(s.name);setQuality(s.quality);setRatio(s.ratio);setProvider(s.provider);setLocalOnly(s.localOnly);setDirector(!!s.director);
     setThumb(s.thumb);setPromo(s.promo);
     return true;
   });
@@ -150,6 +162,11 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
   const services=[capability?.groq&&'Groq (audio and transcript)',capability?.gemini&&'Gemini (text)',roll!=='off'&&capability?.pexels&&'Pexels (stock queries)'].filter(Boolean);
   useEffect(()=>{
     const controller=new AbortController();
+    fetch(API_BASE_URL+'/api/vision/providers',{cache:'no-store',signal:controller.signal})
+      .then(r=>r.ok?r.json():undefined).then(data=>{
+        if(data?.providers&&!controller.signal.aborted)setModels(Object.fromEntries(
+          visionIds.filter(k=>typeof data.providers[k]==='string'&&data.providers[k].trim()).map(k=>[k,data.providers[k]])));
+      }).catch(()=>{});
     fetch(API_BASE_URL+'/api/capabilities',{cache:'no-store',signal:controller.signal})
       .then(r=>r.ok?r.json():undefined).then(c=>{if(c)setCapability(c);}).catch(()=>{});
     return ()=>controller.abort();
@@ -184,7 +201,7 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
     setBefore(style);
     const next={...recipe,...(pack?{}:pinned)};
     if(!locks.titles)setDesign(pack?{...design,id:pack.id,headline:design?.headline??'',handle:design?.handle??'',keyword:design?.keyword??'',
-      cards:['sky','comment','evergreen','crimson','proof','story'].includes(pack.id)}:undefined);
+      cards:pack.cards}:undefined);
     if(pack){
       setPinned({});setStory(true);
       if(!locks.broll)setRoll(pack.roll);
@@ -239,6 +256,7 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
   },[actionId,ready]);
   function change(patch:Partial<Recipe>){setKit(prev=>({...prev,...patch}));}
   function setLayerMode(key:'sfx'|'zoom',value:string){
+    if(key==='sfx')setSfxMuted(value==='off');
     setPinned(prev=>({...prev,[key]:value}));
     if(kit[key]!=='off')setLast(prev=>({...prev,[key]:kit[key]}));
     change({[key]:value});
@@ -259,20 +277,20 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
   }
   function cutaways(on:boolean){
     if(roll!=='off')setLast(prev=>({...prev,roll}));
-    setRoll(on?last.roll:'off');
+    setRollMuted(!on);setRoll(on?last.roll:'off');
   }
   const layers:{label:string; icon:typeof Layers;active:boolean;description:string;panel:Panel;toggle:(on:boolean)=>void}[]=[
     {label:'Titles',icon:Type,active:titlesOn&&!!titles.length,description:kit.name,panel:'Title',toggle:toggleTitles},
     {label:'Captions',icon:Captions,active:captionsOn,description:SUBTITLE_STYLES.find(s=>s.id===kit.caption)?.name||'Timed words',panel:'Captions',toggle:setCaptionsOn},
     {label:'B-roll',icon:Images,active:roll!=='off',description:roll==='off'?'Match cutaways to speech':roll+' cutaways',panel:'Effects',toggle:cutaways},
     {label:'Zooms',icon:ZoomIn,active:kit.zoom!=='off',description:kit.zoom==='off'?'Keep original framing':kit.zoom+' punch-ins',panel:'Effects',toggle:on=>setLayerMode('zoom',on?last.zoom:'off')},
-    {label:'Sound effects',icon:Volume2,active:kit.sfx!=='off',description:kit.sfx==='off'?'Pops and accents':kit.sfx==='light'?'Light accents':'Bold accents',panel:'Effects',toggle:on=>setLayerMode('sfx',on?last.sfx:'off')},
+    {label:'Sound effects',icon:Volume2,active:sfx!=='off',description:sfx==='off'?'Pops and accents':sfx==='light'?'Light accents':'Bold accents',panel:'Effects',toggle:on=>setLayerMode('sfx',on?last.sfx:'off')},
     {label:'Music',icon:Music2,active:audio.file!=='none'&&audio.volume>0,description:audio.file==='none'?'Original audio only':(audio.file==='studio_lofi'?'Lo-fi hip hop':'Custom music')+' · '+Math.round(audio.volume*100)+'%',panel:'Sound',toggle:setMusic},
     {label:'Voice cleanup',icon:Mic,active:clean,description:'Trim pauses and level speech',panel:'Sound',toggle:setClean},
   ];
   const totalOn=layers.filter(layer=>layer.active).length;
   function load(video?:Source){
-    setMissing('');setSource(video);setError('');setQualityWarning('');toggleLink(false);setAddress('');
+    setVision('offline');setMissing('');setSource(video);setError('');setQualityWarning('');toggleLink(false);setAddress('');
   }
   function play(video:Source){
     setAfter(true);setWatch(video);player.current?.showModal();
@@ -345,18 +363,20 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
       }catch{setQualityWarning('Source resolution could not be checked. Continue in 4K?');return;}
       finally{setBusy('');}
     }
+    const vision_provider=director&&!localOnly&&source&&models[vision]?vision:'offline';
+    setVision('offline');
     const submitted=await onSubmit({
       url:video.url,project_name:(name.trim()||video.name.replace(/\.[^.]+$/,'')).slice(0,160),
       topic:clips?topic.trim():'',auto_edit:auto,
       detect_length:auto&&detect,story_edit:story||!auto,smart_edit:true,clip_count:clips?count:1,
       min_len:clips?min:15,max_len:clips?max:60,ai_provider:video.url===demo.url||localOnly?'local':provider,
-      local_only:localOnly,glossary,locks,aspect_ratio:ratio,crop_offset_x:pins.center,split_left_x:pins.left,split_right_x:pins.right,
+      local_only:localOnly,creative_director:director,vision_provider,glossary,locks,aspect_ratio:ratio,crop_offset_x:pins.center,split_left_x:pins.left,split_right_x:pins.right,
       edit_pack:design?{...design,reduced:lowMotion}:undefined,
       template_color:kit.color,template_chunk:kit.chunk,title_fx:titlesOn?actualTitles:[],captions_enabled:captionsOn,
       subtitle_style:kit.caption,color_filter:grade,framing,auto_reframe:framing!=='center',
       language,caption_prompt:hint.trim(),speed,video_quality:resolution,review_before_render:review,
       music_file:audio.file,music_volume:audio.volume,beat_sync:audio.sync&&audio.file!=='none'&&audio.volume>0,
-      zoom_intensity:kit.zoom,sfx_intensity:kit.sfx,broll_intensity:roll,auto_clean_audio:clean,edit_vibe:kit.vibe,
+      zoom_intensity:kit.zoom,sfx_intensity:sfx,broll_intensity:roll,auto_clean_audio:clean,edit_vibe:kit.vibe,
       end_card_thumbnail:thumb?.path,end_card_duration:promo,
     });
     if(submitted)void draft.clear();
@@ -406,7 +426,13 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
           </div>
         </>}
       </section>
-      {ready&&!showLink&&<StoryBuilder onReady={source=>{load(source);setAuto(true);setDetect(false);}}/>}
+      {ready&&!showLink&&<StoryBuilder packName={kit.name} onReady={(source,finish)=>{
+        load(source);setAuto(true);setDetect(false);
+        if(finish){
+          setLocalOnly(true);setReview(true);setStory(true);
+          pending.current=true;setActionId(i=>i+1);
+        }
+      }}/>}
       {progress!==undefined&&<progress className="w-full" value={progress} max={100}/>}
       {isDemo&&<p className="provider-note">Curated English sample with a corrected transcript. Upload a file to test speech recognition.</p>}
       {!source&&!showLink&&<div className="try-demo">
@@ -443,6 +469,28 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
         <PackControls value={design} change={setDesign} disabled={!ready||locks.titles} uploading={v=>setBusy(v?'Uploading clips…':'')}/>
       </>}
       {needsDepth&&<p role="status" className="provider-note">Subject masking needs the RVM model. Titles will appear in front of the subject.</p>}
+      <div className="privacy-strip">
+        <label className="review-switch"><input type="checkbox" checked={director} disabled={!ready}
+          onChange={e=>{setVision('offline');setDirector(e.target.checked)}} aria-describedby="director-note"/>AI Creative Director</label>
+        <small id="director-note" className="provider-note">Match B-roll, motion graphics and sound effects to each scene.
+          {director&&' Adjust individual effects in Edit layers.'}</small>
+        {director&&<>
+          <label>Vision analysis
+            <select aria-label="Vision analysis" aria-describedby="vision-note" style={{maxWidth:'100%',width:'100%'}}
+              value={localOnly?'offline':vision} disabled={!ready||localOnly||!source}
+              onChange={e=>setVision(e.target.value as Vision)}>
+              <option value="offline">On device · Local model or rules</option>
+              {visionIds.map(id=><option key={id} value={id} disabled={!models[id]}>
+                {visionNames[id]} · {models[id]||'Not configured'}
+              </option>)}
+            </select>
+          </label>
+          <small id="vision-note" className="provider-note">{localOnly?'Local only blocks cloud vision.':
+            !source?'Choose a video before enabling cloud vision.':
+            vision==='offline'?'Frames stay on this device. Choose a configured provider for cloud vision.':
+            'For this job, '+visionNames[vision]+' receives one thumbnail and up to 220 transcript characters per sampled scene, up to 32 scenes per clip. API charges may apply.'}</small>
+        </>}
+      </div>
       <label className="review-switch"><input type="checkbox" checked={review} onChange={e=>setReview(e.target.checked)}/>Review before exporting</label>
       {error&&<p role="alert" className="creator-error">{error}</p>}
       {qualityWarning&&<div className="quality-check">{qualityWarning}<div className="create-inline">
@@ -454,7 +502,7 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
       {source&&<div className="create-spread"><small className="provider-note">{outputLabel(ratio,quality,source.width,source.height)}</small>
         <button className="inline-link shrink-0" onClick={()=>edit('Output')}>Change</button></div>}
       {!isDemo&&<div className="privacy-strip">
-        <label className="review-switch"><input type="checkbox" checked={localOnly} onChange={e=>setLocalOnly(e.target.checked)}/>Local only</label>
+        <label className="review-switch"><input type="checkbox" checked={localOnly} onChange={e=>{setVision('offline');setLocalOnly(e.target.checked)}}/>Local only</label>
         <small className="provider-note">{localOnly?(capability&&!capability.local_whisper?'Speech model unavailable. Install it first.':'Use an uploaded file and installed models. No cloud analysis.'):
           !capability?'Configured AI services may process audio, text and stock queries.':
           services.length?'May use '+services.join(', ')+'.':'No cloud providers configured.'}</small>
@@ -541,8 +589,8 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
             <label>Color grade<select value={grade} onChange={e=>setGrade(e.target.value)}>{COLOR_FILTERS.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
             <CropPins mode={framing||'auto'} positions={pins} change={setPins}/>
             <label>Camera zoom<select value={kit.zoom} onChange={e=>setLayerMode('zoom',e.target.value)}><option value="off">Off</option><option value="subtle">Subtle</option><option value="dynamic">Dynamic</option></select></label>
-            <label>Sound effects<select value={kit.sfx} onChange={e=>setLayerMode('sfx',e.target.value)}><option value="off">Off</option><option value="light">Light</option><option value="viral">Bold</option></select></label>
-            <label>Cutaways<select value={roll} onChange={e=>setRoll(e.target.value)}><option value="off">Off</option><option value="balanced">Balanced</option><option value="frequent">Frequent</option></select></label>
+            <label>Sound effects<select value={sfx} onChange={e=>setLayerMode('sfx',e.target.value)}><option value="off">Off</option><option value="light">Light</option><option value="viral">Bold</option></select></label>
+            <label>Cutaways<select value={roll} onChange={e=>{setRollMuted(e.target.value==="off");setRoll(e.target.value);}}><option value="off">Off</option><option value="balanced">Balanced</option><option value="frequent">Frequent</option></select></label>
             <label>Editing style<select value={kit.vibe} onChange={e=>change({vibe:e.target.value})}><option value="story">Story</option><option value="viral">High energy</option><option value="educate">Educational</option><option value="podcast">Podcast</option></select></label>
           </div>
           {auto&&<label className="review-switch"><input type="checkbox" checked={story} onChange={e=>setStory(e.target.checked)}/>Trim the story to its hook and ending</label>}
@@ -579,7 +627,7 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
         </>}
         {panel==='Presets'&&<>
           <CreatorPresets current={{design:design&&{...design,assets:[]},musicMuted,dictionary,ratio,pins,locks,lowMotion,titles,titlesOn,captionsOn,recipe:kit,audio,storyEdit:story,subtitleStyle:kit.caption,colorFilter:grade,
-            zoomIntensity:kit.zoom,sfxIntensity:kit.sfx,brollIntensity:roll,editVibe:kit.vibe,autoCleanAudio:clean,
+            zoomIntensity:kit.zoom,sfxIntensity:sfx,brollIntensity:roll,editVibe:kit.vibe,autoCleanAudio:clean,
             autoReframe:framing!=='center',framing,captionLanguage:language,renderSpeed:speed}}
             apply={p=>{
               setBefore(style);
@@ -589,14 +637,14 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
               if(p.locks)setLocks(p.locks);
               if(p.lowMotion!==undefined)setLowMotion(p.lowMotion);
               setKit({...(p.recipe||kit),caption:p.subtitleStyle,zoom:p.zoomIntensity,sfx:p.sfxIntensity,vibe:p.editVibe});
-              setPinned({zoom:p.zoomIntensity,sfx:p.sfxIntensity});
+              setPinned({zoom:p.zoomIntensity,sfx:p.sfxIntensity});setSfxMuted(p.sfxIntensity==='off');
               setTitlesOn(p.titlesOn??true);setCaptionsOn(p.captionsOn??true);
               setDesign(p.design&&{...p.design,assets:[]});setTitles(p.titles??[kit.title]);
-              if(p.audio){muteMusic(p.musicMuted??(p.audio.file==='none'));setAudio(p.audio);}setStory(!!p.storyEdit);setGrade(p.colorFilter);setRoll(p.brollIntensity);
+              if(p.audio){muteMusic(p.musicMuted??(p.audio.file==='none'));setAudio(p.audio);}setStory(!!p.storyEdit);setGrade(p.colorFilter);setRoll(p.brollIntensity);setRollMuted(p.brollIntensity==="off");
               setClean(p.autoCleanAudio);frame(p.framing||(p.autoReframe?'auto':'center'));setLanguage(p.captionLanguage);setSpeed(p.renderSpeed);
             }}/>
           {brandKits.length>0&&<><h3>Previous brand kits</h3><div className="create-inline flex-wrap">{brandKits.map(k=><button className="studio-button" key={k.name} onClick={()=>{
-            change({name:k.name,caption:k.caption,color:k.color,zoom:k.zoom,sfx:k.sfx});frame(k.framing);setGrade(k.filter);
+            setSfxMuted(k.sfx==='off');change({name:k.name,caption:k.caption,color:k.color,zoom:k.zoom,sfx:k.sfx});frame(k.framing);setGrade(k.filter);
           }}>{k.name}</button>)}</div></>}
           <StyleLibrary selected={kit.name} choose={apply}/>
         </>}

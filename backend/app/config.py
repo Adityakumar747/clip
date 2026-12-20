@@ -13,7 +13,28 @@ try:
 except Exception as e:
     logger.warning(f"Could not auto-add ffmpeg_downloader path: {e}")
 
+def whisper_model_name():
+    """Explicit override first, then a complete local Turbo install or cached small."""
+    from pathlib import Path
+    folder=Path(__file__).resolve().parents[1]/"models"/"whisper-turbo"
+    if model:=os.getenv("LOCAL_WHISPER_MODEL","").strip():
+        return model
+    if all((folder/f).is_file() for f in ("model.bin","tokenizer.json","config.json","preprocessor_config.json","vocabulary.json")):
+        return str(folder)
+    return "small"
+
+
 class Settings(BaseSettings):
+    OPENAI_API_KEY: str = ""
+    ANTHROPIC_API_KEY: str = ""
+    OPENAI_VISION_MODEL: str = "gpt-4.1-mini"
+    ANTHROPIC_VISION_MODEL: str = "claude-haiku-5-5"
+    GEMINI_VISION_MODEL: str = "gemini-3.8-flash"
+    GROQ_VISION_MODEL: str = "qwen/qwen3.8-27b"
+    LOCAL_LLM_BASE_URL: str = ""
+    LOCAL_VISION_MODEL: str = ""
+    LOCAL_LLM_MODEL: str = ""
+    LOCAL_LLM_API_KEY: str = ""
     RVM_MODEL_PATH: str = ""
     GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")

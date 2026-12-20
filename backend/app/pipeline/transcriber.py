@@ -21,7 +21,8 @@ _NON_LATIN_INDIC_RE = re.compile(r"[\u0900-\u097F\u0600-\u06FF]")
 def get_whisper_model():
     global _model
     if _model is None:
-        model_size = os.getenv("LOCAL_WHISPER_MODEL", "small")
+        from app.config import whisper_model_name
+        model_size = whisper_model_name()
         logger.info(f"Loading local Faster-Whisper model: {model_size} (CPU int8)...")
         from faster_whisper import WhisperModel
         try:
@@ -270,6 +271,35 @@ _HINDI_WORDS = {
     "रुपये":"rupaye", "हज़ार":"hazaar", "लाख":"lakh", "करोड़":"crore", "चाहिए":"chahiye",
     "खरीदना":"kharidna", "खरीदो":"kharido", "फोन":"phone", "फ़ोन":"phone", "पोस्ट":"post",
 }
+# Common spoken particles and borrowed English terms use conventional Roman spelling.
+_HINDI_WORDS.update({
+    "अगर":"agar","भी":"bhi","कि":"ki","का":"ka","के":"ke","तो":"toh","पर":"par","ने":"ne",
+    "से":"se","जब":"jab","जो":"jo","या":"ya","फिर":"phir","में":"mein","हाँ":"haan",
+    "कर":"kar","रहा":"raha","रहें":"rahein","हूं":"hoon","हो":"ho","था":"tha","थे":"the",
+    "यही":"yahi","ये":"ye","वो":"woh","मेरी":"meri","आपकी":"aapki","आपके":"aapke","आपका":"aapka",
+    "बाद":"baad","लिए":"liye","सकते":"sakte","होगी":"hogi","हुआ":"hua","चाहते":"chahte",
+    "आने":"aane","जाना":"jaana","आना":"aana","लेने":"lene","करने":"karne","हमें":"humein",
+    "तरह":"tarah","जैसे":"jaise","साल":"saal","मुझे":"mujhe","हमारी":"hamari","बहुत":"bahut",
+    "समझ":"samajh","पता":"pata","लोग":"log","लेकिन":"lekin","सोच":"soch","देख":"dekh",
+    "सिर्फ":"sirf","थोड़ा":"thoda","ज़िंदगी":"zindagi","जिंदगी":"zindagi","ज़िन्दगी":"zindagi",
+    "बाहर":"bahar","घर":"ghar","खुद":"khud","एक्चुअली":"actually","यहाँ":"yahaan","यहां":"yahaan",
+    "इंडिया":"India","इण्डिया":"India","कनाडा":"Canada","कैनेडा":"Canada","कैनडा":"Canada",
+    "जॉब":"job","जॉब्स":"jobs","सोशल":"social","मीडिया":"media","लाइफ":"life",
+    "करियर":"career","कैरियर":"career","फैमिली":"family","फैमली":"family","एजुकेशन":"education",
+    "लोन":"loan","सेविंग्स":"savings","सेविंग":"saving","यूज़":"use","यूज":"use","यूज़र्स":"users",
+    "रियलिटी":"reality","ग्राउंड":"ground","प्लान":"plan","प्लैन":"plan","गाइज":"guys","गाइज़":"guys",
+    "स्टार्ट":"start","टाइम":"time","चेंज":"change","क्लियर":"clear","क्लैरिटी":"clarity","सेट":"set",
+    "चेंजेस":"changes","चेंजिस":"changes","चेंजिज":"changes","चेंजेज":"changes","अपने":"apne",
+    "गाईज":"guys","प्लाइन":"plan","तीन":"teen","दो":"do","सौ":"sau","सात":"saat","चार":"chaar",
+    "गाइस":"guys","गाईस":"guys","विडियो":"video","मुनिट":"minute","वीडियो":"video",
+    "आपको":"aapko","आपके":"aapke","जिंदगी":"zindagi","जाएंगी":"jayengi",
+    "देखने":"dekhne","जाओ":"jao","आओ":"aao","सारे":"saare","रह":"reh","बोल":"bol","काफी":"kaafi",
+    "जाएगी":"jayegi","जायेगी":"jayegi","जाएगा":"jayega","जायेगा":"jayega","जाए":"jaye",
+    "होता":"hota","करते":"karte","चीजें":"cheezein","साथ":"saath","पढ़ाई":"padhai","किया":"kiya",
+    "प्लानिंग":"planning","मिनिट":"minute","मूव":"move","चैनल":"channel","करनी":"karni",
+    "वापस":"wapas","मिलेगा":"milega","आई":"aayi","होगा":"hoga","इसलिए":"isliye","दोनों":"dono",
+    "कॉलेज":"college","कमेंट":"comment","बिजनेस":"business","मार्केटिंग":"marketing","बजट":"budget",
+})
 _CONSONANTS = dict(zip("कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह",
                        "k kh g gh ng ch chh j jh ny t th d dh n t th d dh n p ph b bh m y r l v sh sh s h".split()))
 _SIGNS = dict(zip("अआइईउऊऋएऐओऔािीुूृेैोौंँः", "a aa i ee u oo ri e ai o au aa i ee u oo ri e ai o au n n h".split()))
@@ -357,12 +387,31 @@ def local_language(language):
 
 
 def local_segments(model,path,mode,hint="",cancel_check=None):
-    """Keep mixed speech bilingual. Retry a script mismatch once without a language prompt."""
+    """Retry low-confidence or wrong-script speech once with explicit Hindi decoding."""
     code=local_language(mode)
     options=dict(word_timestamps=True,condition_on_previous_text=False,
                  vad_filter=True,vad_parameters={"min_silence_duration_ms":500,"threshold":.25})
+    if mode in ("hi","hinglish"):
+        # Hot fallback temperatures often fabricate repeated syllables on code-switched
+        # passages. Keep full context windows and allow legitimate short repeats.
+        options.update(no_repeat_ngram_size=6,repetition_penalty=1.05,temperature=0)
+    prompt=("Hindi और English, सामान्य बातचीत। "+(hint or "")).strip() if mode=="hinglish" else _speech_prompt(mode,hint)
+    # Whisper v3 uses 128 mel bins. Shorter Hindi windows prevent a switch
+    # of script near the English/Hindi boundary of mixed-language recordings.
+    if mode=="hinglish" and getattr(getattr(model,"model",None),"n_mels",None)==128:
+        # Faster-Whisper mutates feature_extractor.nb_max_frames when a
+        # custom window is supplied. Isolate that state from concurrent jobs.
+        from copy import copy
+        model=copy(model)
+        model.feature_extractor=copy(model.feature_extractor)
+        code="hi"
+        options.pop("no_repeat_ngram_size",None)
+        options.pop("repetition_penalty",None)
+        options["chunk_length"]=16
+        prompt=("हिंदी और English, सामान्य बातचीत। "+(hint or "").strip()).strip()
     stream,info=model.transcribe(path,language=code,multilingual=code is None,
-        beam_size=5,best_of=2,initial_prompt=_speech_prompt(mode,hint) or None,**options)
+        beam_size=3 if mode in ("hi","hinglish") else 5,best_of=2,
+        initial_prompt=prompt or None,**options)
     if mode not in ("hi","hinglish"):
         return stream,info
 
@@ -377,17 +426,30 @@ def local_segments(model,path,mode,hint="",cancel_check=None):
     def wrong(lines):
         text=" ".join(line.text for line in lines)
         foreign=len(re.findall(r"[\u0980-\u0dff\u0e00-\u0eff\u3040-\u30ff\u4e00-\u9fff]",text))
-        return foreign>max(2,len(text)//10)
+        loop=re.search(r"([^\d]{1,20}?)\1{5,}",text)
+        if mode=="hinglish" and re.search(r"[\u0600-\u06ff]{2,}",text):
+            return True
+        return bool(loop) or foreign>max(2,len(text)//10)
+
+    def quality(lines):
+        words=[w for line in lines for w in (getattr(line,"words",None) or [])]
+        if not words:
+            return 1.
+        return sum(getattr(w,"probability",1.) for w in words)/len(words)
 
     if mode=="hinglish" and getattr(info,"language",None) not in ("hi","en"):
         lines=[]
     else:
         lines=read(stream)
-    if lines and not wrong(lines):
+    viable=bool(lines) and not wrong(lines)
+    if viable and quality(lines)>=.42:
         return lines,info
-    retry,info=model.transcribe(path,language="hi",multilingual=False,beam_size=3,
-                                initial_prompt=hint.strip() or None,temperature=0,**options)
-    lines=read(retry)
+    retry,retry_info=model.transcribe(path,language="hi",multilingual=False,beam_size=2,
+                                      initial_prompt=hint.strip() or None,**options)
+    alternate=read(retry)
+    if viable and (not alternate or wrong(alternate) or quality(alternate)<=quality(lines)):
+        return lines,info
+    lines,info=alternate,retry_info
     if wrong(lines):
         raise ValueError("Speech did not match Hindi or English. Check the audio, language or local model.")
     return lines,info
@@ -590,6 +652,18 @@ def _transcribe_with_groq(
                     pass
 
 
+def upload_hint(video_path, lang_norm, caption_prompt):
+    # A descriptive upload name provides local vocabulary without sending filenames to a provider.
+    if lang_norm=="en" and not caption_prompt and is_local():
+        name = os.path.splitext(os.path.basename(video_path))[0]
+        upload = re.fullmatch(r"[a-f0-9]{8}_([a-zA-Z _-]{8,80})", name)
+        if upload:
+            terms = re.findall(r"[a-zA-Z]{2,}",upload[1])
+            if 3<=len(terms)<=9:
+                caption_prompt = " ".join(terms)+"."
+    return caption_prompt
+
+
 def transcribe_audio(
     video_path: str,
     language: str = "auto",
@@ -630,25 +704,45 @@ def transcribe_audio(
     segments = []
     full_text_list = []
 
+    def normalize_token(text):
+        if lang_norm not in ("hi","hinglish"):
+            return text
+        text=re.sub(r"(?<=[\u0900-\u097f])[οо]", "ो",text)
+        text=re.sub(r"(?<=[\u0900-\u097f])[е]", "े",text)
+        return text.replace("जिंदीगी","जिंदगी").replace("जिन्दीगी","जिंदगी")
+
     for seg in segments_raw:
         if cancel_check and cancel_check():
             raise RuntimeError("Transcription aborted: Job was cancelled by user.")
         seg_dict = {
             "start": round(seg.start, 2),
             "end": round(seg.end, 2),
-            "text": seg.text.strip(),
+            "text": normalize_token(seg.text.strip()),
             "words": [],
         }
         if seg.words:
             for w in seg.words:
+                previous = seg_dict["words"][-1] if seg_dict["words"] else None
+                if previous and previous["word"][-1:].isdigit() and re.fullmatch(r"[,\.]\d+[.,!?]?",w.word.strip()):
+                    previous["word"] += w.word.strip()
+                    previous["end"] = round(w.end,2)
+                    continue
                 seg_dict["words"].append({
-                    "word": w.word.strip(),
+                    "word": normalize_token(w.word.strip()),
                     "start": round(w.start, 2),
                     "end": round(w.end, 2),
                     "probability": round(w.probability, 2),
                 })
+        # Whisper sometimes assigns no time to the last token, which would
+        # otherwise disappear from both subtitles and the speech timeline.
+        words=seg_dict["words"]
+        if len(words)>=2 and words[-1]["end"]<=words[-1]["start"] and abs(words[-2]["end"]-words[-1]["start"])<.015:
+            previous=words[-2]
+            if previous["end"]-previous["start"]>=.12:
+                edge=round(previous["end"]-min(.12,(previous["end"]-previous["start"])/2),3)
+                previous["end"]=words[-1]["start"]=edge
         segments.append(seg_dict)
-        full_text_list.append(seg.text.strip())
+        full_text_list.append(seg_dict["text"])
 
     if lang_norm == "hinglish":
         segments = convert_segments_to_hinglish(segments, context_hint=caption_prompt, force=True)

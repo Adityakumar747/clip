@@ -57,6 +57,9 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual(result["status"],"done",result)
         video = result["result"]
         self.assertTrue(Path(video["video_path"]).is_file())
+        from app.storyboard import rendered_story
+        self.assertTrue(rendered_story(video["video_path"]))
+        self.assertFalse(rendered_story(Path(video["video_path"]).with_name("ffffffff_story.mp4")))
         self.assertAlmostEqual(video["duration"],3.2,delta=.08)
         self.assertEqual((video["width"],video["height"],video["has_audio"]),(1080,1920,True))
         self.assertEqual(len(result["timeline"]),4)
@@ -71,3 +74,20 @@ class AssemblyTests(unittest.TestCase):
         board={"assets":{"x":{"duration":5,"words":[{"start":1,"end":2}]}},"shots":[]}
         with self.assertRaises(story.HTTPException):
             story.validate_shots(board,[dict(asset="x",start=1.2,end=5,enabled=True)])
+
+    def test_story_order_and_local_insert(self):
+        def take(label,role,name):
+            return story.Shot(asset="1234abcd_"+name+".mp4",start=0,end=4,role=role,label=label).model_dump()
+        shots=[take("Step 2 use a camera","Proof","two"),take("Why save money?","Hook","first"),
+               take("step one","Proof","one"),take("How to start a channel?","Hook","second"),
+               take("","Cutaway","camera"),take("Follow me","CTA","end")]
+        result=story._sequence(shots,dict(style="tutorial",brief="start a channel"))
+        self.assertEqual(result,[shots[i] for i in (3,1,2,0,4,5)])
+        self.assertEqual(story._step("स्टेप दो फिर"),2)
+
+    def test_internal_pause(self):
+        words=[dict(start=0,end=1,word="First"),dict(start=3,end=4,word="Second")]
+        board=dict(assets={"take":dict(words=words,duration=4)},style="tutorial",shots=[])
+        shots=story._tighten([story.Shot(asset="take",start=0,end=4).model_dump()],board)
+        story.validate_shots(board,shots)
+        self.assertEqual([(s["start"],s["end"],s["label"]) for s in shots],[(0,1.24,"First"),(2.84,4,"Second")])

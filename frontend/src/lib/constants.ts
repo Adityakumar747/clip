@@ -110,6 +110,8 @@ export interface EditPlanTransition {
 }
 
 export interface PackSetup {
+  phrases?:Record<string,string>;
+  beats_fx?:{start:number;text:string;role:string;source?:string}[];
   id:string;
   cards:boolean;
   headline:string;
@@ -128,6 +130,17 @@ export interface PackSetup {
   edited?:boolean;
 }
 export interface EditPlan {
+  creative_director?: {
+    status:string;
+    vision?:string;
+    scenes?: {start:number;end:number;phrase:string;query:string;role:string;visual?:{kind?:string;description?:string;motif?:string;story?:string;provider?:string;model?:string};applied?:string[]}[];
+    quality?: {
+      repairs?:string[];
+      status:'pass'|'review'|'unavailable';
+      metrics:{duration?:number;width?:number;height?:number;lufs?:number|null;true_peak_db?:number|null};
+      issues:{code:string;at:number;message:string;count:number}[];
+    };
+  };
   design?:PackSetup;
   framing_scenes?: {start:number;end:number;mode:'fit'|'manual'|'split'|'screen';crop_offset_x?:number;split_left_x?:number;split_right_x?:number}[];
   locks?: Record<string,boolean>;
@@ -136,7 +149,7 @@ export interface EditPlan {
   stock_notice?: string;
   title_notices?: string[];
   evidence?: {kind:string; at?:number; terms?:string[]; opening?:string; ending?:string; quote?:string; next_end?:number|null; estimated?:boolean; tags?:string[]};
-  story?: {fallback_reason?:string; provider?:string; cuts?:{start:number;end:number;text:string}[]; method?:string; hook?:string; payoff?:string; removed_lines?:number};
+  story?: {beats?: {role:string; text:string; start:number; end:number; keywords:string[]}[]; fallback_reason?:string; provider?:string; cuts?:{start:number;end:number;text:string}[]; method?:string; hook?:string; payoff?:string; removed_lines?:number};
   title_fx?: import('@/components/TitleStudio').Title[];
   version: number;
   vibe: string;
@@ -174,6 +187,8 @@ export interface JobParams {
   framing?: 'auto'|'center'|'split'|'speaker'|'manual'|'screen'|'fit';
   crop_offset_x?: number | null;
   glossary?: Record<string,string>;
+  creative_director?: boolean;
+  vision_provider?: 'offline'|'groq'|'gemini'|'openai'|'anthropic';
   local_only?: boolean;
   aspect_ratio?: '9:16'|'4:5'|'1:1'|'16:9';
   split_left_x?: number;

@@ -38,7 +38,8 @@ def depth_ready():
 
 
 def whisper_ready():
-    name = os.getenv("LOCAL_WHISPER_MODEL","small")
+    from app.config import whisper_model_name
+    name = whisper_model_name()
     if (Path(name)/"model.bin").is_file():
         return True
     try:

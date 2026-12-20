@@ -38,6 +38,7 @@ class Start(BaseModel):
     asset: str = Field(max_length=255)
     mode: Literal["clips","reel"]
     template: str
+    creative_director: bool = False
     topic: str = Field(default="",max_length=200)
     language: Literal["auto","en","hi","hinglish"] = "auto"
     count: int = Field(default=3,ge=1,le=20)
@@ -61,11 +62,13 @@ def start(body:Start):
     pack,layers=design(body.template)
     source = body.asset if body.asset=="demo:creator" else str(uploaded(body.asset).path)
     return submit_job(JobCreateRequest(url=source, project_name=pack["name"]+" · "+body.asset[:110],
-        edit_pack={"id":body.template,"cards":body.template in ("sky","comment","evergreen","crimson","proof","story")},
+        edit_pack={"id":body.template,"cards":pack["cards"]},
         smart_edit=True,story_edit=True,auto_edit=body.mode=="reel",review_before_render=True,
-        local_only=True,ai_provider="local",clip_count=body.count,topic=body.topic,language=body.language,
+        creative_director=body.creative_director,local_only=True,ai_provider="local",clip_count=body.count,topic=body.topic,language=body.language,
         title_fx=layers,subtitle_style=pack["caption"],template_color=pack["color"],template_chunk=pack["chunk"],
-        edit_vibe=pack["vibe"],zoom_intensity=pack["zoom"],sfx_intensity=pack["sfx"],broll_intensity=pack["roll"],
+        edit_vibe=pack["vibe"],zoom_intensity=pack["zoom"],
+        sfx_intensity="light" if body.creative_director and pack["sfx"]=="off" else pack["sfx"],
+        broll_intensity="balanced" if body.creative_director and pack["roll"]=="off" else pack["roll"],
         color_filter=pack["grade"],framing=pack["framing"],auto_clean_audio=pack["clean"],
         music_file="studio_lofi" if pack["music"] else None,music_volume=pack["music"],beat_sync=bool(pack["music"])))
 

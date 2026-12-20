@@ -3,7 +3,7 @@ import { Layers, Plus, Trash2, Play, Loader2 } from 'lucide-react';
 import looks from '@/lib/titleLooks.json';
 import { API_BASE_URL } from '@/lib/constants';
 
-export type Title = typeof looks[number]['fx'] & {spatial?:boolean; face_safe?:boolean; auto_text?:boolean};
+export type Title = typeof looks[number]['fx'] & {motif?:string;palette?:string;editorial?:boolean;spatial?:boolean; face_safe?:boolean; auto_text?:boolean};
 import type { AudioPlan } from './StyleLibrary';
 const groups = ['All', ...new Set(looks.map(item => item.group))];
 const clip = (id: string) => '/looks/' + id + '.mp4';
