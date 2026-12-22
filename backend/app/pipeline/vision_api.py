@@ -4,7 +4,7 @@ import re
 
 import requests
 
-from app.config import settings
+from app.vision_store import resolve, valid_model
 from app.privacy import is_local
 
 
@@ -16,29 +16,17 @@ _ENDPOINTS = {
 }
 
 
-def _key(provider):
-    return getattr(settings, provider.upper()+"_API_KEY").strip()
-
-
 def configured() -> dict[str, str]:
-    choices = {}
-    for name in _ENDPOINTS:
-        model = getattr(settings, name.upper()+"_VISION_MODEL").strip()
-        pattern = r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}"
-        if name == "groq":
-            pattern += r"(?:/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})?"
-        if _key(name) and re.fullmatch(pattern, model):
-            choices[name] = model
-    return choices
+    return {provider:connection.model for provider in _ENDPOINTS
+            if (connection:=resolve(provider)).key}
 
 
-def _payload(provider, model, prompt, image):
+def _payload(provider, model, prompt, image, key):
     mime = re.fullmatch(r"data:(image/(?:jpeg|png|webp));base64", image.partition(",")[0])
     raw = image.partition(",")[2]
     if not mime or not raw or len(raw) > 4_000_000:
         raise ValueError("Expected an inline thumbnail sheet")
     base64.b64decode(raw, validate=True)
-    key = _key(provider)
     if provider == "gemini":
         parts = [{"text": prompt}, {"inlineData": {"mimeType": mime[1], "data": raw}}]
         return {"x-goog-api-key": key}, {
@@ -73,10 +61,16 @@ def _extract(provider, payload):
 
 
 def chat(provider: str, prompt: str, image: str) -> tuple[str, str]:
-    if is_local() or provider not in configured():
+    if is_local() or provider not in _ENDPOINTS:
         raise ValueError("Vision API disabled or unconfigured")
-    model = configured()[provider]
-    headers, body = _payload(provider, model, prompt, image)
+    return send(provider,resolve(provider),prompt,image)
+
+
+def send(provider,connection,prompt,image):
+    model = connection.model
+    if is_local() or not valid_model(provider,model) or not connection.key:
+        raise ValueError("Vision API disabled or unconfigured")
+    headers, body = _payload(provider,model,prompt,image,connection.key)
     try:
         reply = requests.post(_ENDPOINTS[provider].format(model=model), headers=headers,
                               json=body, timeout=(5,60), allow_redirects=False)

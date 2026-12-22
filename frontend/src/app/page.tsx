@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Connections from '@/components/Connections';
 import JobForm from '@/components/JobForm';
 import Projects from '@/components/Projects';
 import ProjectTools from '@/components/ProjectTools';
@@ -30,11 +31,11 @@ export default function Home() {
     return ()=>request.abort();
   },[]);
   // Studio navigation tab
-  const [activeTab, setActiveTab] = useState<StudioTab | "projects">('clipping');
+  const [activeTab, setActiveTab] = useState<StudioTab | "projects" | "connections">('clipping');
 
   const [theme,setTheme]=useState<'dark'|'light'>('dark');
   const tabs=[
-    ['clipping','Create'],['projects','Projects'],['shorts_creator','Narrate'],['publisher','Publish'],['analytics','Analytics']
+    ['clipping','Create'],['projects','Projects'],['shorts_creator','Narrate'],['publisher','Publish'],['analytics','Analytics'],['connections','AI Connections']
   ] as const;
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobData, setJobData] = useState<JobStatusResponse | null>(null);
@@ -196,6 +197,7 @@ export default function Home() {
         <button aria-label={'Switch to '+(theme==='dark'?'light':'dark')+' theme'} onClick={switchTheme}>{theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}</button>
       </div></header>
       <div className={activeTab==='clipping'&&!jobId?'creator-container':'max-w-7xl mx-auto px-4 sm:px-6 pt-5'}>
+        {!offlinePreview && activeTab==='connections' && <Connections/>}
         {activeTab==='projects' && <Projects open={openProject}/>}
         {activeTab==='clipping' && jobId && <div className="cs flex justify-between items-center">
           <button className="cs-quiet" onClick={()=>setActiveTab('projects')}>← Projects</button>

@@ -254,3 +254,43 @@ test('Director edits title and timing locally, invalidating old proof', async()=
   const trimmed=rebasePlan({...candidate.edit_plan,keep_segments:[[0,12]]},[[1,12]]);
   assert.deepEqual(trimmed.creative_director,{status:'timeline edited',scenes:[]});
 });
+
+test('Connections keeps credentials out of storage, switches models, removes settings and checks the bridge',async t=>{
+  const Connections=require('../src/components/Connections').default;
+  const previous=global.fetch;
+  t.after(()=>{global.fetch=previous});
+  const provider={id:'groq',name:'Groq',model:'vision',models:['vision','beta'],configured:false,source:'none',verified:false};
+  const assistant={id:'codex',name:'Codex',steps:'Setup guide',read:'read config',edit:'edit config'};
+  const requests=[];
+  global.fetch=async(url,init)=>{
+    if(init.method==='GET')return reply({providers:[{...provider}],assistants:[assistant],tools:['start_edit']});
+    assert.equal(init.headers['X-ClipStudio'],'connections');
+    requests.push([url,init.method,JSON.parse(init.body||'{}')]);
+    if(init.method==='PUT')Object.assign(provider,{source:'saved',configured:true,model:'beta'});
+    if(init.method==='DELETE')Object.assign(provider,{source:'none',configured:false});
+    return reply({ok:true,message:'Checked successfully'});
+  };
+  render(React.createElement(Connections));await flush();
+  const click=async label=>{fireEvent.click(screen.getByRole('button',{name:label}));await flush()};
+  const key=screen.getByLabelText('API key');
+  assert.equal(key.type,'password');
+  assert.ok(screen.getByRole('button',{name:'Save settings'}).disabled);
+  fireEvent.change(key,{target:{value:'private-key-example'}});
+  fireEvent.change(screen.getByLabelText('Vision model'),{target:{value:'beta'}});
+  await click('Test connection');
+  assert.match(requests[0][0],/groq\/test$/);
+  await click('Save settings');
+  assert.deepEqual(requests[1][2],{model:'beta',api_key:'private-key-example'});
+  assert.equal(key.value,'');
+  assert.equal(localStorage.length,0);
+  await click('Remove settings');
+  await click('Confirm removal');
+  assert.equal(requests[2][1],'DELETE');
+  await click('Editing assistants');
+  assert.ok(screen.getByText('read config'));
+  await click('Allow editing');
+  assert.ok(screen.getByText('edit config'));
+  await click('Check local bridge');
+  assert.match(requests.at(-1)[0],/bridge\/check$/);
+  assert.ok(screen.getByText('Checked successfully'));
+});

@@ -1936,6 +1936,8 @@ def edit_and_rerender_video(video_id: str, payload: VideoEditRenderRequest):
     }
 
 
+from app.connections import router as connections_router
+app.include_router(connections_router)
 from app.studio import router as studio_router
 app.include_router(studio_router)
 from app.pipeline.broll_catalog import router as catalog_router
