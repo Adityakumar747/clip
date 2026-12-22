@@ -294,3 +294,42 @@ test('Connections keeps credentials out of storage, switches models, removes set
   assert.match(requests.at(-1)[0],/bridge\/check$/);
   assert.ok(screen.getByText('Checked successfully'));
 });
+
+test('Local reference template can be saved, reused, adjusted and removed',async t=>{
+  const old=global.fetch;
+  t.after(()=>{global.fetch=old});
+  const style={accent:'#aabbcc',background:'#121212',pace:2.2,contrast:'dark',type_position:'upper',energy:.8,family:'noir',samples:18,cuts:4};
+  let uploads=0;
+  global.fetch=async(url,init)=>{
+    if(!url.endsWith('/api/reference-style'))return old(url,init);
+    uploads++;
+    assert.equal(init.method,'POST');
+    assert.equal(init.body.get('file').name,'reference.mp4');
+    return reply({...style,source:'private'});
+  };
+  await mount();click('Choose video with Sky Portfolio');
+  fireEvent.change(document.querySelector('input[hidden][type=file]'),{target:{files:[new File(['video'],'test.mp4',{type:'video/mp4'})]}});
+  await flush();await flush();
+  fireEvent.click(screen.getByLabelText('AI Creative Director'));
+  fireEvent.click(screen.getByLabelText('Local only'));
+  const uploadRef=file=>fireEvent.change(named('Style reference file'),{target:{files:[file]}});
+  uploadRef(new File(['x'],'invalid.txt'));
+  assert.ok(screen.getByText(/Choose a non-empty/));
+  uploadRef(new File(['abc'],'reference.mp4',{type:'video/mp4'}));await flush();
+  write('Reference style name','My look');
+  fireEvent.click(screen.getByRole('button',{name:'Save style'}));
+  text('Remove style');
+  text('Create video');await flush();
+  assert.equal(calls.at(-1).reference_style,undefined);
+  write('Saved reference styles','My look');
+  write('Reference pace','3');
+  text('Create video');await flush();
+  assert.deepEqual(calls.at(-1).reference_style,{...style,pace:3});
+  assert.equal(calls.at(-1).local_only,true);
+  assert.equal(uploads,1);
+  click('Delete saved style');text('Delete style');
+  assert.equal(document.querySelector('[aria-label="Saved reference styles"]'),null);
+  fireEvent.click(screen.getByLabelText('AI Creative Director'));
+  text('Create video');await flush();
+  assert.equal(calls.at(-1).reference_style,undefined);
+});

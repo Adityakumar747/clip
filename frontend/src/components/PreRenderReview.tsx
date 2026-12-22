@@ -309,11 +309,13 @@ function Moments({jobData, onRenderStarted, onCancel}: PreRenderReviewProps) {
               ? <p className="cs-note">Creative Director unavailable. Standard editing was used.</p>
               : <details className="cs-note">
                 <summary>AI Creative Director · {current.edit_plan.creative_director.status}{current.edit_plan.creative_director.vision&&<> · Vision {current.edit_plan.creative_director.vision.replace('_',' ')}</>}</summary>
+                {current.edit_plan.creative_director.reference_style&&<p>Reference · {current.edit_plan.creative_director.reference_style.family} · {current.edit_plan.creative_director.reference_style.pace.toFixed(1)}s pace · {Math.round(100*current.edit_plan.creative_director.reference_style.energy)}% energy</p>}
                 {current.edit_plan.creative_director.scenes?.map((scene,i)=>
                   <div key={i} className="mt-2">
                     <button className="cs-btn" disabled={!src||!!busy} onClick={()=>{
                       seekTo(scene.start);
                     }}>{scene.start.toFixed(1)}s</button> {scene.role}{scene.visual?.kind && <> · {scene.visual.kind}</>} · {scene.phrase}
+                    {scene.composition&&<p>Scene {i+1} · {scene.composition.replaceAll('_',' ')}</p>}
                     {scene.visual?.provider&&<p>Vision · {scene.visual.provider}{scene.visual.model&&' · '+scene.visual.model}</p>}
                     {scene.visual?.story&&<p>{scene.visual.story}</p>}
                     {scene.visual?.description&&<p>{scene.visual.description}</p>}

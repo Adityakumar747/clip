@@ -10,6 +10,9 @@ def draft_art():
         shapes = []
         artwork(TitleFX(text="Preview",motif=name,editorial=True),shapes)
         library[name] = sorted(shapes,key=lambda s:s["layer"])
+        shapes = []
+        artwork(TitleFX(text="Preview",motif=name,editorial=True,paper="#F7F5EF",color="#CC2044"),shapes)
+        library["ref_"+name] = sorted(shapes,key=lambda s:s["layer"])
     return library
 
 if __name__=="__main__":

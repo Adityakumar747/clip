@@ -3,6 +3,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {LockKeyhole, LockKeyholeOpen, Undo2, Layers, Type, Captions, Images, ZoomIn, Volume2, Mic, ArrowRight, Check, ChevronDown, ChevronRight, Clapperboard, FileVideo2, Film, Languages, Link2,
   LoaderCircle, Music2, Palette, Play, Scissors, SlidersHorizontal, Sparkles, Upload, X} from 'lucide-react';
+import ReferenceStylePicker,{readStyle} from './ReferenceStyle';
 import {API_BASE_URL, COLOR_FILTERS, JobParams, PLAYBACK_SPEEDS, PlaybackSpeed, SUBTITLE_STYLES, VIDEO_QUALITIES} from '@/lib/constants';
 import {CropPins, outputLabel, ratios, type Ratio} from './OutputOptions';
 import {useStudioDraft} from './useStudioDraft';
@@ -99,6 +100,7 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
   const [packRoll,setRoll]=useState(initial.roll);
   const [sfxMuted,setSfxMuted]=useState(false);
   const [rollMuted,setRollMuted]=useState(false);
+  const [reference,setReference]=useState<JobParams['reference_style']>();
   const [director,setDirector]=useState(false);
   // Consent is deliberately excluded from the draft, undo and style snapshots.
   const [vision,setVision]=useState<Vision>('offline');
@@ -143,7 +145,7 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
     setBefore(undefined);
   }
   const snapshot={...style,gallery,source:source&&{...source,local:undefined},showLink,address,auto,detect,count,min,max,topic,
-    details,review,name,quality,ratio,provider,localOnly,director,thumb,promo};
+    details,review,name,quality,ratio,provider,localOnly,director,reference,thumb,promo};
   const draft=useStudioDraft('creator:v3',snapshot,s=>{
     if(!s.kit?.title||!Array.isArray(s.titles)||!s.locks||!s.pins||!s.audio||!s.last)return false;
     if(s.source?.url===demo.url)setSource(demo);
@@ -151,7 +153,7 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
     setVision("offline");
     restoreStyle(s);setGallery(s.gallery||'titles');toggleLink(s.showLink);setAddress(s.address);setAuto(s.auto);setDetect(s.detect);
     setCount(s.count);setMin(s.min);setMax(s.max);setTopic(s.topic);expand(s.details);setReview(s.review);
-    setName(s.name);setQuality(s.quality);setRatio(s.ratio);setProvider(s.provider);setLocalOnly(s.localOnly);setDirector(!!s.director);
+    setName(s.name);setQuality(s.quality);setRatio(s.ratio);setProvider(s.provider);setLocalOnly(s.localOnly);setDirector(!!s.director);setReference(readStyle(s.reference));
     setThumb(s.thumb);setPromo(s.promo);
     return true;
   });
@@ -370,7 +372,7 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
       topic:clips?topic.trim():'',auto_edit:auto,
       detect_length:auto&&detect,story_edit:story||!auto,smart_edit:true,clip_count:clips?count:1,
       min_len:clips?min:15,max_len:clips?max:60,ai_provider:video.url===demo.url||localOnly?'local':provider,
-      local_only:localOnly,creative_director:director,vision_provider,glossary,locks,aspect_ratio:ratio,crop_offset_x:pins.center,split_left_x:pins.left,split_right_x:pins.right,
+      local_only:localOnly,creative_director:director,vision_provider,...(director&&reference?{reference_style:reference}:{}),glossary,locks,aspect_ratio:ratio,crop_offset_x:pins.center,split_left_x:pins.left,split_right_x:pins.right,
       edit_pack:design?{...design,reduced:lowMotion}:undefined,
       template_color:kit.color,template_chunk:kit.chunk,title_fx:titlesOn?actualTitles:[],captions_enabled:captionsOn,
       subtitle_style:kit.caption,color_filter:grade,framing,auto_reframe:framing!=='center',
@@ -491,6 +493,7 @@ function CreateSession({onSubmit,isLoading,reset}:Props&{reset:()=>void}) {
             'For this job, '+visionNames[vision]+' receives one thumbnail and up to 220 transcript characters per sampled scene, up to 32 scenes per clip. API charges may apply.'}</small>
         </>}
       </div>
+      {director&&<ReferenceStylePicker value={reference} change={setReference} loading={setBusy} disabled={!ready}/>}
       <label className="review-switch"><input type="checkbox" checked={review} onChange={e=>setReview(e.target.checked)}/>Review before exporting</label>
       {error&&<p role="alert" className="creator-error">{error}</p>}
       {qualityWarning&&<div className="quality-check">{qualityWarning}<div className="create-inline">

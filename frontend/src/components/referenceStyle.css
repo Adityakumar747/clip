@@ -1,0 +1,13 @@
+.creator .reference-lab{min-width:0;display:grid;gap:12px;border:1px solid var(--rule);border-radius:16px;padding:16px;background:var(--low)}
+.reference-lab .ref-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.reference-lab .ref-actions :is(select,input){flex:1 1 135px;max-width:100%}
+.reference-lab .ref-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.reference-lab .ref-options label{display:grid;gap:5px;font-size:12px;font-weight:600;min-width:0}
+.creator .reference-lab :is(input:not([type=range]),select){border:1px solid var(--rule);background:var(--panel);color:var(--ink);padding:8px 10px;border-radius:10px;font-size:13px;min-width:0}
+.creator .reference-lab input[type=color]{padding:3px;width:100%;height:34px}
+.reference-lab input[type=range]{width:100%;min-width:0}
+.reference-lab .ref-swatch{padding:16px;display:flex;min-height:105px;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;border-radius:12px}
+.reference-lab .ref-swatch span{font:900 clamp(20px,4vw,30px)/1.1 var(--font-jakarta),sans-serif;letter-spacing:-.05em}
+.reference-lab .ref-swatch em{display:inline-block;padding:2px 6px;border-radius:4px;transform:rotate(-4deg)}
+.reference-lab .ref-noir span{font-family:Georgia,serif;font-style:italic}
+.reference-lab .ref-punch span{text-transform:uppercase}

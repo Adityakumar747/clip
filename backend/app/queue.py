@@ -443,7 +443,8 @@ def _prepare_candidate(job, candidate, clip_idx):
         from app.pipeline.creative import apply_direction
         c_edit_plan = apply_direction(c_edit_plan, transcript["segments"], c_keep, c_speed,
                                       params.get("local_only", False), source=source_path,
-                                      vision_provider=params.get("vision_provider","offline"))
+                                      vision_provider=params.get("vision_provider","offline"),
+                                      reference_style=params.get("reference_style"))
     if params.get("smart_edit") and params.get("broll_intensity","off")!="off" and not c_edit_plan.get("broll"):
         c_edit_plan["stock_notice"] = "No matching cutaway. Kept original footage." if settings.PEXELS_API_KEY else "No cutaway placed. Tag matching footage in your local B-roll library or keep the original shot."
 

@@ -23,6 +23,8 @@ class TitleFX(BaseModel):
     behind: bool = True
     editorial: bool = False
     palette: Literal["","cherry","ocean","forest","indigo","amber"] = ""
+    paper: str = Field(default="",pattern=r"^(?:#[0-9a-fA-F]{6})?$")
+    layout: Literal["","left","right","center"] = ""
     motif: Literal["","study","notes","travel","career","finance"] = ""
     background: Literal["original", "blur", "mono", "darken", "warm"] = "original"
     color: str = Field(default="#FFDD45", pattern=r"^#[a-fA-F0-9]{6}$")
@@ -90,6 +92,14 @@ def matte(source, path, fx, still=False):
                 if fx.face_safe and fx.behind:
                     band = alpha.reshape(512,288)[max(0,center-28):center+28,34:254]
                     occlusion.append(float(band.mean()))
+                if fx.paper and fx.layout in ("left","right"):
+                    # Feather only the exposed edge of a cropped shoulder.
+                    ramp = np.linspace(0,1,32,dtype=np.float32)
+                    ramp = ramp*ramp*(3-2*ramp)
+                    if fx.layout=="right":
+                        alpha[..., :32] *= ramp
+                    else:
+                        alpha[..., -32:] *= ramp[::-1]
                 out.write((np.clip(alpha, 0, 1) * 255).astype(np.uint8).tobytes())
         finally:
             stream.stdout.close()
@@ -268,6 +278,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             r,g,b=(int(fx.color[i:i+2],16) for i in (1,3,5))
             if .299*r+.587*g+.114*b<112:
                 custom=r"\b1\i1\bord6\3c&HDDFFF3&\shad5\4a&H24&"
+        if fx.paper and fx.finish=="solid":
+            custom = r"\bord0\shad0\b1"
         layer(2, 0, 0, custom or {
             "duet": (r"\1c&HFFFFFF&\bord1\shad2" if idx==0 and len(lines)>1 else r"\i1\bord2\shad6"),
             "paper": r"\b1\i1\bord2\shad4\4a&H30&",
@@ -317,7 +329,7 @@ def composite(source, output, fx, still=False, *, design=None, footage=None, dur
                 effect = {"blur": "gblur=sigma=14", "mono": "hue=s=0",
                           "darken": "eq=brightness=-0.19", "warm": "colorbalance=rs=.25:bs=-.20"}.get(cue.background)
                 if cue.editorial and cue.behind:
-                    effect = "drawbox=x=0:y=0:w=iw:h=ih:color=0xFFF5EB:t=fill"
+                    effect = f"drawbox=x=0:y=0:w=iw:h=ih:color=0x{cue.paper[1:] or 'FFF5EB'}:t=fill"
                 bg = []
                 if effect:
                     bg.append(f"{effect}:enable='between(t,{cue.start},{cue.start+cue.seconds})'")
@@ -335,9 +347,11 @@ def composite(source, output, fx, still=False, *, design=None, footage=None, dur
                     f"[{mask_index}:v]tpad=start_duration={cue.start}:start_mode=clone[raw{i}]",
                 ])
 
+                # A limited-range black (16) leaks the source plate into the paper.
+                alpha_range = ":in_range=full:out_range=full" if cue.paper else ""
                 def expand_mask(label, result):
                     filters.extend([
-                        f"[{label}]scale={w}:{h},format=yuv444p,extractplanes=y,split=3[a{result}][b{result}][c{result}]",
+                        f"[{label}]scale={w}:{h}{alpha_range},format=yuv444p,extractplanes=y,split=3[a{result}][b{result}][c{result}]",
                         f"[a{result}][b{result}][c{result}]mergeplanes=0x001020:yuv444p[{result}]",
                     ])
                 base = f"t{i}"
@@ -361,8 +375,10 @@ def composite(source, output, fx, still=False, *, design=None, footage=None, dur
                 if cue.motif and cue.editorial and cue.behind:
                     # Scale the live subject and its alpha together. Leave the full frame
                     # intact outside the insert and keep captions on the final canvas.
-                    sw, sh = 2*round(w*.356), 2*round(h*.356)
-                    fit = f"scale={sw}:{sh},pad={w}:{h}:(ow-iw)/2:oh-ih,setsar=1"
+                    factor = .37 if cue.paper else .356
+                    sw, sh = 2*round(w*factor), 2*round(h*factor)
+                    x = {"left":"0","right":"ow-iw"}.get(cue.layout,"(ow-iw)/2")
+                    fit = f"scale={sw}:{sh},pad={w}:{h}:{x}:oh-ih,setsar=1"
                     filters.extend([
                         f"[clean{i}]{fit}[portrait{i}]",
                         f"[m{i}]extractplanes=y,{fit},split=3[ma{i}][mb{i}][mc{i}]",

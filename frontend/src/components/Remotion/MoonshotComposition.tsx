@@ -118,7 +118,10 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
   const now=frame/fps;
   const cardStart=design?.at??4;
   const card=design?.cards&&now>=cardStart&&now<cardStart+Math.min(2.6,Math.max(1.2,durationInFrames/fps*.21));
-  const portrait=editPlan.layers?.titles!==false&&editPlan.title_fx?.find(t=>t.motif&&t.start<=now&&now<t.start+t.seconds);
+  const portrait=editPlan.layers?.titles===false?undefined:editPlan.title_fx?.find(t=>t.motif&&t.start<=now&&now<t.start+t.seconds);
+  const artKey = (portrait?.paper?'ref_':'')+(portrait?.motif??'');
+  const paper = portrait?.paper || '#fff5eb';
+  const darkPaper = [0.299,0.587,0.114].reduce((n,k,i)=>n+k*parseInt(paper.slice(1+i*2,3+i*2),16),0)<128;
   const safeSpeed = Math.max(0.25, Math.min(4, speed || 1));
   const editedTimeSec = (frame / fps) * safeSpeed;
   const scene=editPlan.framing_scenes?.find(s=>s.start<=editedTimeSec&&editedTimeSec<s.end);
@@ -232,16 +235,18 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#09090b', overflow: 'hidden' }}>
-      {(card||portrait)&&<AbsoluteFill style={{background:portrait?'#fff5eb':design?.id==='lagoon'?'#06404a':'#631d13',
+      {(card||portrait)&&<AbsoluteFill style={{background:portrait?paper:design?.id==='lagoon'?'#06404a':'#631d13',
         alignItems:'center',paddingTop:200,fontWeight:900,fontSize:86,color:'#fff'}}>
         {portrait && <svg aria-hidden="true" viewBox="0 0 1080 1920" style={{position:'absolute',inset:0,width:'100%',height:'100%'}}>
-          {(Object.hasOwn(vectors,portrait.motif??'')?vectors[portrait.motif as keyof typeof vectors]:[])?.map((item,i)=>{
+          {(Object.hasOwn(vectors,artKey)?vectors[artKey as keyof typeof vectors]:[])?.map((item,i)=>{
             const t=now-portrait.start-item.delay;
             if(t<0)return null;
             const delta=1-Math.min(1,t/.34);
             const tilt=item.angle-(item.shift?12*Math.pow(1-Math.min(1,t/.42),.6):0);
             const main=mainInks[portrait.motif||'']||'#d51f43';
-            const fill=item.color.toLowerCase()===main&&Object.hasOwn(paletteColors,portrait.palette||'')
+            const fill=portrait.paper
+              ? (item.color==='#CC2044'?portrait.color:item.color==='#F7F5EF'?paper:darkPaper?'#F8FAFB':item.color)
+              : item.color.toLowerCase()===main&&Object.hasOwn(paletteColors,portrait.palette||'')
               ?paletteColors[portrait.palette!]:item.color;
             return <path key={i} d={item.d} fill={fill}
               opacity={item.opacity*Math.min(1,t/.085,(portrait.start+portrait.seconds-now)/.12)}
@@ -253,7 +258,7 @@ export const MoonshotComposition: React.FC<MoonshotCompositionProps> = ({
       {/* Layer 1 + Layer 3: Base Video Segments with Punch-In Zoom & Filter */}
       <AbsoluteFill
         style={{
-          transform: card?`scale(${.5+(design?.reduced?0:.03*Math.min(1,(now-cardStart)*3))}) rotate(-2deg)`:portrait?'translateY(14%) scale(.72)':`scale(${zoomScale})`,
+          transform: card?`scale(${.5+(design?.reduced?0:.03*Math.min(1,(now-cardStart)*3))}) rotate(-2deg)`:portrait?.paper?`translate(${portrait.layout==='right'?13:portrait.layout==='left'?-13:0}%,13%) scale(.74)`:portrait?'translateY(14%) scale(.72)':`scale(${zoomScale})`,
           border:card?'16px solid white':undefined,overflow:'hidden',
           filter: getCssFilter(colorFilter),
         }}

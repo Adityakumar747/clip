@@ -29,7 +29,7 @@ def apply(plan,segments,keep,speed,local_only,source=None,**kwargs):
         cloud_story.merge(scenes,changes)
         return "groq"
     with patch("app.pipeline.director_vision.enrich",use_saved):
-        return original(plan,segments,keep,speed,True,source=source)
+        return original(plan,segments,keep,speed,True,source=source,reference_style=kwargs.get("reference_style"))
 
 if __name__=="__main__":
     with patch.object(creative,"apply_direction",apply):

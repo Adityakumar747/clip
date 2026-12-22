@@ -129,11 +129,16 @@ export interface PackSetup {
   manual_at?:boolean;
   edited?:boolean;
 }
+export interface ReferenceStyle {
+  accent:string;background:string;pace:number;contrast:'light'|'dark';type_position:'upper'|'lower';
+  energy:number;family:'paper'|'noir'|'punch';samples:number;cuts:number;
+}
 export interface EditPlan {
   creative_director?: {
+    reference_style?:ReferenceStyle;
     status:string;
     vision?:string;
-    scenes?: {start:number;end:number;phrase:string;query:string;role:string;visual?:{kind?:string;description?:string;motif?:string;story?:string;provider?:string;model?:string};applied?:string[]}[];
+    scenes?: {composition?:string;start:number;end:number;phrase:string;query:string;role:string;visual?:{kind?:string;description?:string;motif?:string;story?:string;provider?:string;model?:string};applied?:string[]}[];
     quality?: {
       repairs?:string[];
       status:'pass'|'review'|'unavailable';
@@ -188,6 +193,7 @@ export interface JobParams {
   crop_offset_x?: number | null;
   glossary?: Record<string,string>;
   creative_director?: boolean;
+  reference_style?: ReferenceStyle;
   vision_provider?: 'offline'|'groq'|'gemini'|'openai'|'anthropic';
   local_only?: boolean;
   aspect_ratio?: '9:16'|'4:5'|'1:1'|'16:9';

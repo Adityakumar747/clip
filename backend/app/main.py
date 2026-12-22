@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.reference import ReferenceStyle, router as reference_router
 from app.queue import (
     create_job, get_job, resume_job, cancel_job, re_render_clip, re_render_all_clips,
     get_job_source_path, get_job_source_duration, get_clip_editor_data, start_reviewed_render,
@@ -106,6 +107,7 @@ class JobCreateRequest(BaseModel):
     locks: dict[str,bool] = Field(default_factory=dict, max_length=12)
     glossary: dict[str,str] = Field(default_factory=dict, max_length=300)
     creative_director: bool = False
+    reference_style: Optional[ReferenceStyle] = None
     vision_provider: Literal["offline","groq","gemini","openai","anthropic"] = "offline"
     local_only: bool = False
     smart_edit: bool = False
@@ -1938,6 +1940,7 @@ def edit_and_rerender_video(video_id: str, payload: VideoEditRenderRequest):
 
 from app.connections import router as connections_router
 app.include_router(connections_router)
+app.include_router(reference_router)
 from app.studio import router as studio_router
 app.include_router(studio_router)
 from app.pipeline.broll_catalog import router as catalog_router

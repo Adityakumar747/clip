@@ -8,7 +8,7 @@ from app.pipeline.broll import local_queries
 from app.pipeline.title_fx import TitleFX, ROOT
 
 
-def apply_direction(original, segments, keep, speed, local_only, source=None, vision_provider="offline"):
+def apply_direction(original, segments, keep, speed, local_only, source=None, vision_provider="offline", reference_style=None):
     try:
         from app.pipeline.creative_brain import direct
         report = direct(segments, keep, speed, local_only)
@@ -59,7 +59,11 @@ def apply_direction(original, segments, keep, speed, local_only, source=None, vi
                         scene["destination"] = word
                         scene["destination_at"] = round(at,3)
                 j+=1
-        compile_tracks(plan, report, sum(b-a for a,b in keep)/speed, speed)
+        duration = sum(b-a for a,b in keep)/speed
+        compile_tracks(plan, report, duration, speed)
+        if reference_style:
+            from app.pipeline.reference_cut import arrange
+            arrange(plan,report,reference_style,duration,speed)
         return dict(plan, creative_director=report)
     except Exception:
         logging.getLogger(__name__).exception("Director unavailable, retaining base edit")
@@ -222,7 +226,7 @@ def compile_tracks(plan, report, duration, speed):
                       size=97 if editorial else 72,face_safe=not editorial,
                       finish="trace" if editorial else "marker" if motion=="wipe" else "shadow",
                       motion="fade" if reduced else motion,tilt=-3 if editorial else 0)
-        titles.append(cue.model_dump())
+        titles.append(dict(cue.model_dump(),directed=True))
         windows.append((t,t+span))
         last.append(t)
         anchors[i] = t

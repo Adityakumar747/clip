@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.workspace import uploaded, root
+from app.reference import ReferenceStyle
 from app.pipeline.title_fx import TitleFX
 
 router = APIRouter(prefix="/assistant")
@@ -39,6 +40,7 @@ class Start(BaseModel):
     mode: Literal["clips","reel"]
     template: str
     creative_director: bool = False
+    reference_style: ReferenceStyle | None = None
     topic: str = Field(default="",max_length=200)
     language: Literal["auto","en","hi","hinglish"] = "auto"
     count: int = Field(default=3,ge=1,le=20)
@@ -64,7 +66,7 @@ def start(body:Start):
     return submit_job(JobCreateRequest(url=source, project_name=pack["name"]+" · "+body.asset[:110],
         edit_pack={"id":body.template,"cards":pack["cards"]},
         smart_edit=True,story_edit=True,auto_edit=body.mode=="reel",review_before_render=True,
-        creative_director=body.creative_director,local_only=True,ai_provider="local",clip_count=body.count,topic=body.topic,language=body.language,
+        creative_director=body.creative_director,reference_style=body.reference_style,local_only=True,ai_provider="local",clip_count=body.count,topic=body.topic,language=body.language,
         title_fx=layers,subtitle_style=pack["caption"],template_color=pack["color"],template_chunk=pack["chunk"],
         edit_vibe=pack["vibe"],zoom_intensity=pack["zoom"],
         sfx_intensity="light" if body.creative_director and pack["sfx"]=="off" else pack["sfx"],

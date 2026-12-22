@@ -43,6 +43,15 @@ def artwork(cue, vectors=None):
                 f"b {r-k} {2*r} 0 {r+k} 0 {r} b 0 {r-k} {r-k} 0 {r} 0")
         shape(path,color,x-r,y-r,**kw)
 
+    if cue.paper:
+        from app.pipeline.story_art import draw
+        def bgr(v):
+            return v[5:7]+v[3:5]+v[1:3]
+        if sum(int(cue.paper[i:i+2],16)*k for i,k in zip((1,3,5),(.299,.587,.114))) < 128:
+            ink = "FBFAF8"
+        draw(cue.motif,shape,disk,ink,bgr(cue.color),bgr(cue.paper))
+        return "".join(events)
+
     grid = " ".join(f"m {x} 0 l {x+2} 0 {x+2} 1920 {x} 1920" for x in range(0,1080,72))
     grid += " " + " ".join(f"m 0 {y} l 1080 {y} 1080 {y+2} 0 {y+2}" for y in range(0,1920,72))
     shape(grid,ink,0,0,opacity="E9")

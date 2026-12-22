@@ -32,8 +32,8 @@ def verify_export(out,plan):
     print(out.name, len(times)//2, "captions checked, A/V duration OK")
 
 
-def render(lang,template):
-    enabled = lang in ("director","phase5","phase6","phase7")
+def render(lang,template,reference_style=None):
+    enabled = lang in ("director","phase5","phase6","phase7","phase9")
     out=root/"renders"/lang
     out.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp, patch.multiple(settings,STORAGE_DIR=tmp,DISABLE_PUBLISHING=True,
@@ -41,8 +41,8 @@ def render(lang,template):
         folder=Path(tmp)/"uploaded_videos"
         folder.mkdir()
         asset="abcd1234_take.mp4"
-        shutil.copyfile(root/"media"/(("director" if lang in ("baseline","phase5","phase6","phase7") else lang)+".mp4"),folder/asset)
-        jid=start(Start(asset=asset,mode="reel",template=template,language="hi" if lang in ("director","baseline","phase5","phase6","phase7") else lang,creative_director=enabled))["job_id"]
+        shutil.copyfile(root/"media"/(("director" if lang in ("baseline","phase5","phase6","phase7","phase9") else lang)+".mp4"),folder/asset)
+        jid=start(Start(asset=asset,mode="reel",template=template,language="hi" if lang in ("director","baseline","phase5","phase6","phase7","phase9") else lang,creative_director=enabled,reference_style=reference_style))["job_id"]
         last=None
         for _ in range(2400):
             job=get_job(jid)
